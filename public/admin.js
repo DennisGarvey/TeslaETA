@@ -188,10 +188,32 @@ async function shareLink(url, id) {
   try { await navigator.share({ title: 'Tesla ETA', url }); }
   catch (error) { if (error.name !== 'AbortError') { if (id) displayLink(id, url); $('message').textContent = 'Unable to open sharing. Use Copy link instead.'; } }
 }
+let authReloadPending = false;
+function reloadForSignIn() {
+  if (authReloadPending) return;
+  authReloadPending = true;
+  try {
+    const key = 'tesla-eta-auth-reload', last = Number(sessionStorage.getItem(key) || 0);
+    if (Date.now() - last < 60000) { authReloadPending = false; return; }
+    sessionStorage.setItem(key, String(Date.now()));
+  } catch {}
+  location.reload();
+}
 async function api(path, options = {}) {
-  const response = await fetch(`/admin/api/${path}`, { ...options, headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'TeslaETA' } });
-  if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.error || 'Request failed. Reload to sign in again.'); }
-  return response.status === 204 ? null : response.json();
+  const method = (options.method || 'GET').toUpperCase();
+  const response = await fetch(`/admin/api/${path}`, { ...options, redirect: 'manual', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'TeslaETA' } });
+  if (response.status === 204) return null;
+  const type = response.headers.get('content-type') || '';
+  const redirected = response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400);
+  if (!response.ok || redirected || !type.includes('application/json')) {
+    const body = !redirected && type.includes('application/json') ? await response.json().catch(() => ({})) : {};
+    const signIn = redirected || !type.includes('application/json') || response.status === 401 || (response.status === 403 && (method === 'GET' || body.error !== 'Invalid request origin'));
+    if (signIn) reloadForSignIn();
+    const error = new Error(body.error || (signIn ? 'Sign in to continue.' : 'Request failed.'));
+    error.signIn = signIn;
+    throw error;
+  }
+  return response.json();
 }
 async function refresh() {
   try {
@@ -309,20 +331,44 @@ function setViewerCount(element, id) {
   const count = viewerCounts[id] || 0;
   element.textContent = countsConnected ? `${count} ${count === 1 ? 'viewer' : 'viewers'}` : 'Viewers: reconnecting…';
 }
-const viewerEvents = new EventSource('/admin/api/viewers/events');
-viewerEvents.addEventListener('viewers', event => {
-  viewerCounts = JSON.parse(event.data); countsConnected = true;
-  document.querySelectorAll('.viewer-count').forEach(element => setViewerCount(element, element.dataset.shareId));
-});
-viewerEvents.addEventListener('connection', event => showMqttConnection(JSON.parse(event.data)));
-viewerEvents.addEventListener('vehicles', event => renderFleet(JSON.parse(event.data)));
-viewerEvents.onerror = () => {
-  countsConnected = false;
-  document.querySelectorAll('.viewer-count').forEach(element => setViewerCount(element, element.dataset.shareId));
-};
-window.addEventListener('pagehide', () => viewerEvents.close());
-window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+let viewerEvents, viewerEventsRetry, pageHidden = false;
+function connectViewerEvents() {
+  clearTimeout(viewerEventsRetry);
+  if (viewerEvents) { viewerEvents.onerror = null; viewerEvents.close(); }
+  viewerEvents = new EventSource('/admin/api/viewers/events');
+  viewerEvents.addEventListener('viewers', event => {
+    viewerCounts = JSON.parse(event.data); countsConnected = true;
+    document.querySelectorAll('.viewer-count').forEach(element => setViewerCount(element, element.dataset.shareId));
+  });
+  viewerEvents.addEventListener('connection', event => showMqttConnection(JSON.parse(event.data)));
+  viewerEvents.addEventListener('vehicles', event => renderFleet(JSON.parse(event.data)));
+  viewerEvents.onerror = () => {
+    countsConnected = false;
+    document.querySelectorAll('.viewer-count').forEach(element => setViewerCount(element, element.dataset.shareId));
+    if (viewerEvents?.readyState === EventSource.CLOSED) viewerEventsRetry = setTimeout(connectViewerEvents, 5000);
+  };
+}
+function disconnectViewerEvents() {
+  clearTimeout(viewerEventsRetry);
+  if (viewerEvents) { viewerEvents.onerror = null; viewerEvents.close(); viewerEvents = null; }
+}
+function resumePage() {
+  pageHidden = false;
+  connectViewerEvents();
+  refresh();
+}
+connectViewerEvents();
 refresh(); setInterval(refresh, 15000);
+window.addEventListener('pagehide', () => { pageHidden = true; disconnectViewerEvents(); });
+window.addEventListener('pageshow', event => {
+  if (event.persisted) { location.reload(); return; }
+  if (pageHidden) resumePage();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { pageHidden = true; disconnectViewerEvents(); }
+  else if (pageHidden) resumePage();
+});
+window.addEventListener('online', () => { connectViewerEvents(); refresh(); });
 
 function connectionFields() {
   const websocket = mqttTransport === 'websocket';

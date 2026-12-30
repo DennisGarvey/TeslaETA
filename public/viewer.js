@@ -52,26 +52,55 @@ function render(data) {
   else if (destinationMarker) { map.removeLayer(destinationMarker); destinationMarker = null; }
   tracking.update();
 }
-const stream = new EventSource(`${location.pathname.replace(/\/$/, '')}/events`);
+let stream, retryTimer, ended = false, pageHidden = false;
 const clock = setInterval(renderTime, 10000);
-stream.addEventListener('snapshot', event => {
-  try {
-    const data = JSON.parse(event.data);
-    latest = { ...data, routeLine: Object.hasOwn(data, 'routeLine') ? data.routeLine : latest?.routeLine };
-    render(latest);
-  }
-  catch { $('notice').textContent = 'Unable to display the latest update.'; }
+function connectStream() {
+  if (ended) return;
+  clearTimeout(retryTimer);
+  if (stream) { stream.onerror = null; stream.close(); }
+  const source = new EventSource(`${location.pathname.replace(/\/$/, '')}/events`);
+  stream = source;
+  source.addEventListener('snapshot', event => {
+    try {
+      const data = JSON.parse(event.data);
+      latest = { ...data, routeLine: Object.hasOwn(data, 'routeLine') ? data.routeLine : latest?.routeLine };
+      render(latest);
+    }
+    catch { $('notice').textContent = 'Unable to display the latest update.'; }
+  });
+  source.addEventListener('ended', () => {
+    ended = true;
+    clearTimeout(retryTimer);
+    source.close();
+    clearInterval(clock);
+    document.querySelector('.journey').replaceChildren(Object.assign(document.createElement('p'), { className: 'unavailable', textContent: 'This sharing link has expired or was revoked.' }));
+  });
+  source.onerror = () => {
+    if (ended || source !== stream) return;
+    if (latest) { latest.connected = false; latest.locationFresh = false; latest.routeFresh = false; latest.speedFresh = false; latest.arrivalAt = null; render(latest); }
+    $('notice').textContent = 'Connection lost. Showing the last known location while reconnecting.';
+    $('notice').hidden = false;
+    if (source.readyState === EventSource.CLOSED) retryTimer = setTimeout(connectStream, 3000);
+  };
+}
+function disconnectStream() {
+  clearTimeout(retryTimer);
+  if (stream) { stream.onerror = null; stream.close(); stream = null; }
+}
+function resumePage() {
+  pageHidden = false;
+  if (ended) return;
+  connectStream();
+  renderTime();
+}
+connectStream();
+window.addEventListener('pagehide', () => { pageHidden = true; disconnectStream(); });
+window.addEventListener('pageshow', event => {
+  if (event.persisted) { location.reload(); return; }
+  if (pageHidden) resumePage();
 });
-stream.addEventListener('ended', () => {
-  stream.close();
-  clearInterval(clock);
-  document.querySelector('.journey').replaceChildren(Object.assign(document.createElement('p'), { className: 'unavailable', textContent: 'This sharing link has expired or was revoked.' }));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { pageHidden = true; disconnectStream(); }
+  else if (pageHidden) resumePage();
 });
-stream.onerror = () => {
-  if (latest) { latest.connected = false; latest.locationFresh = false; latest.routeFresh = false; latest.speedFresh = false; latest.arrivalAt = null; render(latest); }
-  $('notice').textContent = 'Connection lost. Showing the last known location while reconnecting.';
-  $('notice').hidden = false;
-};
-window.addEventListener('pagehide', () => { stream.close(); clearInterval(clock); });
-// A page restored from the back-forward cache needs a fresh EventSource.
-window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+window.addEventListener('online', () => { if (!ended && !pageHidden) connectStream(); });

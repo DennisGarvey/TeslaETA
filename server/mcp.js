@@ -46,14 +46,43 @@ const listVehiclesOutputSchema = z.object({
   vehicles: z.array(vehicleSchema)
 });
 
+const identifyVehicleInputSchema = z.object({
+  latitude: z.number().min(-90, 'Latitude must be between -90 and 90.').max(90, 'Latitude must be between -90 and 90.')
+    .describe('Current latitude of the user in decimal degrees (-90 to 90).'),
+  longitude: z.number().min(-180, 'Longitude must be between -180 and 180.').max(180, 'Longitude must be between -180 and 180.')
+    .describe('Current longitude of the user in decimal degrees (-180 to 180).'),
+  destinationLatitude: z.number().min(-90, 'Destination latitude must be between -90 and 90.').max(90, 'Destination latitude must be between -90 and 90.').optional()
+    .describe('Optional destination latitude in decimal degrees (-90 to 90). Requires destinationLongitude.'),
+  destinationLongitude: z.number().min(-180, 'Destination longitude must be between -180 and 180.').max(180, 'Destination longitude must be between -180 and 180.').optional()
+    .describe('Optional destination longitude in decimal degrees (-180 to 180). Requires destinationLatitude.')
+}).refine(
+  input => (input.destinationLatitude === undefined) === (input.destinationLongitude === undefined),
+  { message: 'Provide both destinationLatitude and destinationLongitude, or neither.', path: ['destinationLatitude'] }
+);
+
+const identifyVehicleOutputSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('matched'),
+    vehicle: vehicleSchema
+  }),
+  z.object({
+    status: z.literal('ambiguous'),
+    candidates: z.array(vehicleSchema)
+  }),
+  z.object({
+    status: z.literal('no_match'),
+    candidates: z.array(vehicleSchema)
+  })
+]);
+
 const createShareInputSchema = z.object({
-  carId: z.string().describe('Vehicle ID returned by list_vehicles.'),
+  carId: z.string().describe('Vehicle ID returned by list_vehicles or identify_vehicle.'),
   label: z.string().max(100, 'Link names must be 100 characters or fewer.').optional()
     .describe('Optional link name, up to 100 characters. A numbered name is generated when omitted.'),
   durationMinutes: z.number().int().min(1, 'Enter a duration of at least 1 minute.')
     .max(MAX_DURATION_MINUTES, 'Expiration must be within 7 days from now.')
     .default(DEFAULT_DURATION_MINUTES)
-    .describe('How long the link stays valid, in minutes (1 to 10080). Defaults to 240 minutes (4 hours).')
+    .describe('Optional lifetime in whole minutes from 1 to 10080. When Grok is running in a user\'s Tesla and no expiry is requested, set this to the vehicle\'s current remaining minutes to arrival from the local vehicle tools, rounded up, plus 30 minutes. Omit it for the 4-hour default.')
 });
 
 const createShareOutputSchema = z.object({
@@ -117,12 +146,12 @@ function buildServer(ctx, shareService, reportError) {
   const authInfo = ctx.authInfo;
   const server = new McpServer(
     { name: 'TeslaETA', version: SERVER_VERSION },
-    { instructions: 'Manage TeslaETA vehicle sharing links. Links provide read-only trip information such as the vehicle\'s destination, location, and estimated time to arrival; they cannot control or modify the vehicle.' }
+    { instructions: 'Manage TeslaETA vehicle sharing links. Links provide read-only trip information such as destination, location, and estimated time to arrival; they cannot control or modify the vehicle. Whenever a request needs a vehicle and none is named, use identify_vehicle first. If Grok is running in the user\'s Tesla, assume the matched vehicle is the car being discussed unless the user specifies another. If identification is ambiguous, retry with fresh location coordinates when available; if it is still ambiguous or returns no match, ask the user to choose from the returned candidates.' }
   );
 
   server.registerTool('list_vehicles', {
     title: 'List vehicles',
-    description: 'List vehicles available for sharing links. Returns only vehicle IDs and display names, never VINs or location. Requires the vehicles:read scope.',
+    description: 'List all vehicles available for sharing links. Returns only vehicle IDs and display names, never VINs or location. Use this when the user asks which vehicles are available or needs to choose a vehicle by name. Requires the vehicles:read scope.',
     inputSchema: z.object({}),
     outputSchema: listVehiclesOutputSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -137,7 +166,7 @@ function buildServer(ctx, shareService, reportError) {
 
   server.registerTool('create_share', {
     title: 'Create sharing link',
-    description: 'Create a read-only vehicle sharing link that shows trip information such as the vehicle\'s destination, location, and estimated time to arrival until the link expires. The link cannot control or modify the vehicle. Requires the shares:create scope.',
+    description: 'Create a read-only vehicle sharing link that shows trip information such as the vehicle\'s destination, location, and estimated time to arrival until the link expires. The link cannot control or modify the vehicle. When a request needs a vehicle and none is named, use identify_vehicle first and use the matched vehicle ID; ask the user if identification is ambiguous or returns no match. If Grok is running in a user\'s Tesla and the user does not specify an expiration, use the vehicle\'s current remaining minutes to arrival from the local vehicle tools: set durationMinutes to the remaining minutes rounded up, plus 30 minutes. If remaining time is unavailable, omit durationMinutes to use the 4-hour default. Use an explicit duration when the user requests one. Requires the shares:create scope.',
     inputSchema: createShareInputSchema,
     outputSchema: createShareOutputSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -161,7 +190,7 @@ function buildServer(ctx, shareService, reportError) {
 
   server.registerTool('list_shares', {
     title: 'List sharing links',
-    description: 'List sharing links, active by default. Set includeExpired to also include links that expired in the last 24 hours. A URL is returned only for active recoverable links. activeViewerCount counts currently connected active viewer tabs (live streams), not unique or historical viewers. Requires the shares:read scope.',
+    description: 'List TeslaETA sharing links, active by default. Set includeExpired to include links that expired in the last 24 hours. A URL is returned only for active recoverable links. activeViewerCount counts currently connected active viewer tabs (live streams), not unique or historical viewers. When no vehicle is named and the request concerns the user\'s own links, use identify_vehicle first and select entries matching the returned vehicle ID. Requires the shares:read scope.',
     inputSchema: listSharesInputSchema,
     outputSchema: listSharesOutputSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -184,6 +213,33 @@ function buildServer(ctx, shareService, reportError) {
     return {
       content: [{ type: 'text', text }],
       structuredContent: { shares }
+    };
+  }));
+
+  server.registerTool('identify_vehicle', {
+    title: 'Identify vehicle',
+    description: 'Identify which Tesla the user is currently in or near using the user\'s location. Pass latitude and longitude from available client location context. Optionally include destination coordinates to break a tie between nearby vehicles; destination telemetry may lag behind location telemetry. Vehicle state does not matter. Call this before any action that needs a vehicle when none is named. Returns status "matched" with one vehicle, or "ambiguous"/"no_match" with candidate vehicles. If Grok is running in the user\'s Tesla, assume the matched vehicle is the one being discussed unless the user specifies otherwise. If the result is ambiguous, try again with fresh coordinates when possible; if it remains ambiguous or returns no_match, ask the user to choose from candidates. Requires the vehicles:read scope.',
+    inputSchema: identifyVehicleInputSchema,
+    outputSchema: identifyVehicleOutputSchema,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    scopeChallenge: requireScopes(MCP_SCOPES.vehiclesRead)
+  }, input => runTool(reportError, authInfo, MCP_SCOPES.vehiclesRead, () => {
+    const result = shareService.identifyVehicle(input);
+    if (result.status === 'matched') {
+      const vehicle = { id: result.vehicle.id, name: result.vehicle.name };
+      return {
+        content: [{ type: 'text', text: `Identified vehicle ${quoteText(vehicle.name)} (${quoteText(vehicle.id)}).` }],
+        structuredContent: { status: 'matched', vehicle }
+      };
+    }
+    const candidates = (result.candidates ?? []).map(candidate => ({ id: candidate.id, name: candidate.name }));
+    const lines = candidates.map(candidate => `- ${quoteText(candidate.name)} (${quoteText(candidate.id)})`).join('\n');
+    const text = result.status === 'ambiguous'
+      ? (candidates.length ? `Multiple vehicles matched. Ask the user to choose one:\n${lines}` : 'Multiple vehicles matched, but no candidates were returned.')
+      : (candidates.length ? `No matching vehicle. Ask the user to choose from the candidates:\n${lines}` : 'No matching vehicle found.');
+    return {
+      content: [{ type: 'text', text }],
+      structuredContent: { status: result.status, candidates }
     };
   }));
 

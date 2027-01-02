@@ -346,7 +346,7 @@ test('MCP serves stateless legacy and modern requests and rejects mismatched hea
     ]) {
       assert.equal(response.status, 200);
       assert.equal(response.headers.get('mcp-session-id'), null);
-      assert.deepEqual(response.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'list_shares', 'list_vehicles']);
+      assert.deepEqual(response.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'identify_vehicle', 'list_shares', 'list_vehicles']);
     }
 
     for (const method of ['GET', 'DELETE']) {
@@ -819,7 +819,7 @@ test('MCP middleware supports parsed request bodies when mounted after express.j
   try {
     const listed = await legacy(fixture, TOKEN_ALL, 'tools/list');
     assert.equal(listed.status, 200);
-    assert.deepEqual(listed.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'list_shares', 'list_vehicles']);
+    assert.deepEqual(listed.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'identify_vehicle', 'list_shares', 'list_vehicles']);
     const created = await legacyTool(fixture, TOKEN_ALL, 'create_share', { carId: '1', label: 'Parsed body', durationMinutes: 60 });
     assert.equal(created.status, 200);
     assert.equal(created.message.result.structuredContent.label, 'Parsed body');
@@ -969,7 +969,7 @@ test('MCP raw request bodies allow the exact 128 KiB boundary and reject larger 
     assert.equal(Buffer.byteLength(exact), MCP_MAX_REQUEST_BODY_BYTES);
     const accepted = await send(fixture, { token: TOKEN_ALL, raw: exact });
     assert.equal(accepted.status, 200);
-    assert.deepEqual(accepted.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'list_shares', 'list_vehicles']);
+    assert.deepEqual(accepted.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'identify_vehicle', 'list_shares', 'list_vehicles']);
 
     const over = exact + ' ';
     assert.equal(Buffer.byteLength(over), MCP_MAX_REQUEST_BODY_BYTES + 1);

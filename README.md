@@ -66,7 +66,7 @@ On **Sharing**, choose a vehicle and an expiry, then create a link. Treat the li
 
 ## MCP
 
-TeslaETA can expose an MCP server so MCP clients can list vehicles and sharing links and create sharing links. Set `MCP_ENABLED=true` to enable it.
+TeslaETA can expose an MCP server so MCP clients can list vehicles, identify a nearby vehicle, and manage sharing links. Set `MCP_ENABLED=true` to enable it. Clients such as Grok should call `identify_vehicle` first whenever a request needs a vehicle and the user did not name one, then create and share the link as appropriate.
 
 MCP reuses your existing `PUBLIC_ORIGIN` and admin authentication setup for `/admin` and `/admin/*`: Cloudflare Access by default, or your trusted proxy when `ADMIN_AUTH_MODE=external`. In external mode this requires no Cloudflare Access settings, and only those admin paths need protection, with no additional Access application, audience, or MCP-specific Access paths. TeslaETA handles MCP authorization itself, so do not configure Cloudflare Access Managed OAuth.
 
@@ -79,8 +79,9 @@ Local preview (`LOCAL_PREVIEW=true`, used by `npm run dev`) binds to `127.0.0.1`
 ### MCP tools and scopes
 
 - `list_vehicles` (`vehicles:read`) — vehicle IDs and display names only.
+- `identify_vehicle` (`vehicles:read`) — matches a nearby vehicle (within 100m, in any state) from your latitude and longitude, with optional destination coordinates to disambiguate multiple nearby matches (within 500m of an active-route destination); returns only the matched vehicle or candidates, never distance, coordinates, state, route, confidence, or destination. Coordinates are transient and not logged or stored; when running in the user's Tesla, use the matched vehicle unless the user specifies another, retry with fresh coordinates if ambiguous, then ask the user to choose from the candidates.
 - `list_shares` (`shares:read`) — sharing links, URLs for active recoverable links, and active viewer tab counts (currently connected live streams, not unique or historical viewers).
-- `create_share` (`shares:create`) — creates a read-only link for a vehicle's destination, location, and ETA with an optional name and an expiry up to 7 days (default 4 hours); it cannot control the vehicle.
+- `create_share` (`shares:create`) — creates a read-only link for a vehicle's destination, location, and ETA with an optional name and an expiry up to 7 days (default 4 hours); it cannot control the vehicle. When Grok is running in the user's Tesla and no expiry is requested, it sets the duration to the vehicle's remaining minutes to arrival from the local vehicle tools, rounded up, plus 30 minutes, falling back to 4 hours if remaining time is unavailable.
 
 Sharing links show read-only trip information such as destination, location, and estimated time to arrival and cannot control or modify the vehicle. Treat links as secrets, and revoke them when no longer needed. Links created through MCP use the sharing URL configured under **Admin → Settings**.
 

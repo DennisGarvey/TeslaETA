@@ -334,7 +334,7 @@ test('app-mounted MCP uses real OAuth bearer auth, metadata challenge, and rejec
     const tokens = await obtainToken(env, ALL_SCOPES);
     const allowed = await legacy(env, tokens.access_token, 'tools/list');
     assert.equal(allowed.status, 200);
-    assert.deepEqual(allowed.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'list_shares', 'list_vehicles']);
+    assert.deepEqual(allowed.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'identify_vehicle', 'list_shares', 'list_vehicles']);
 
     const grantsRes = await fetch(`${env.base}/admin/api/mcp/grants`, { headers: adminHeaders() });
     assert.equal(grantsRes.status, 200);
@@ -379,7 +379,7 @@ test('app-mounted MCP enforces tool scopes for partial tokens and serves legacy 
 
     const legacyTools = await legacy(env, full.access_token, 'tools/list');
     assert.equal(legacyTools.status, 200);
-    assert.deepEqual(legacyTools.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'list_shares', 'list_vehicles']);
+    assert.deepEqual(legacyTools.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'identify_vehicle', 'list_shares', 'list_vehicles']);
 
     const created = await legacyTool(env, full.access_token, 'create_share', { carId: '1', label: 'Trip', durationMinutes: 90 });
     assert.equal(created.status, 200);
@@ -390,7 +390,7 @@ test('app-mounted MCP enforces tool scopes for partial tokens and serves legacy 
 
     const modernTools = await modern(env, full.access_token, 'tools/list');
     assert.equal(modernTools.status, 200);
-    assert.deepEqual(modernTools.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'list_shares', 'list_vehicles']);
+    assert.deepEqual(modernTools.message.result.tools.map(tool => tool.name).sort(), ['create_share', 'identify_vehicle', 'list_shares', 'list_vehicles']);
     const modernList = await modern(env, full.access_token, 'tools/call', { name: 'list_shares', arguments: {} });
     assert.equal(modernList.status, 200);
     assert.equal(modernList.message.result.structuredContent.shares.find(entry => entry.id === share.id).url, share.url);
@@ -414,7 +414,7 @@ test('app-mounted MCP consumes raw bodies and handles malformed, oversized, and 
       raw: ' '.repeat(30000) + JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
     });
     assert.equal(padded.status, 200);
-    assert.equal(padded.message.result.tools.length, 3);
+    assert.equal(padded.message.result.tools.length, 4);
 
     const malformed = await sendMcp(env, {
       token: tokens.access_token,

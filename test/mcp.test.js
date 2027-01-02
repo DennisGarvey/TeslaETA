@@ -124,7 +124,7 @@ function assertNoSecrets(value, secrets) {
   for (const key of ['token_hash', 'encrypted_token', 'vin', 'location']) assert.ok(!serialized.includes(`"${key}"`), `response exposed ${key}`);
 }
 
-test('MCP lists only the three scoped tools for legacy and modern clients', async () => {
+test('MCP lists only the four scoped tools for legacy and modern clients', async () => {
   const fixture = await createFixture();
   try {
     const initialized = await legacy(fixture, 'all', 'initialize', {
@@ -140,12 +140,18 @@ test('MCP lists only the three scoped tools for legacy and modern clients', asyn
     ]) {
       assert.equal(response.status, 200);
       const tools = response.message.result.tools;
-      assert.deepEqual(tools.map(tool => tool.name).sort(), ['create_share', 'list_shares', 'list_vehicles']);
+      assert.deepEqual(tools.map(tool => tool.name).sort(), ['create_share', 'identify_vehicle', 'list_shares', 'list_vehicles']);
       const create = tools.find(tool => tool.name === 'create_share');
+      const identify = tools.find(tool => tool.name === 'identify_vehicle');
       const listVehicles = tools.find(tool => tool.name === 'list_vehicles');
       const listShares = tools.find(tool => tool.name === 'list_shares');
       assert.equal(create.annotations.readOnlyHint, false);
       assert.equal(create.annotations.idempotentHint, false);
+      assert.equal(identify.annotations.readOnlyHint, true);
+      assert.equal(identify.annotations.destructiveHint, false);
+      assert.equal(identify.annotations.idempotentHint, true);
+      assert.equal(identify.annotations.openWorldHint, false);
+      assert.equal(identify.title, 'Identify vehicle');
       assert.equal(listVehicles.annotations.readOnlyHint, true);
       assert.equal(listShares.annotations.readOnlyHint, true);
       assert.deepEqual(Object.keys(create.inputSchema.properties).sort(), ['carId', 'durationMinutes', 'label']);
@@ -155,9 +161,24 @@ test('MCP lists only the three scoped tools for legacy and modern clients', asyn
       assert.equal(create.inputSchema.properties.durationMinutes.maximum, 10080);
       assert.deepEqual(create.inputSchema.required, ['carId']);
       assert.ok(create.description.includes('shares:create'));
+      assert.ok(identify.description.includes('vehicles:read'));
       assert.ok(listVehicles.description.includes('vehicles:read'));
       assert.ok(listShares.description.includes('shares:read'));
       assert.match(listShares.description, /active viewer tabs/i);
+      assert.deepEqual(Object.keys(identify.inputSchema.properties).sort(), [
+        'destinationLatitude', 'destinationLongitude', 'latitude', 'longitude'
+      ]);
+      assert.deepEqual(identify.inputSchema.required, ['latitude', 'longitude']);
+      assert.equal(identify.inputSchema.properties.latitude.minimum, -90);
+      assert.equal(identify.inputSchema.properties.latitude.maximum, 90);
+      assert.equal(identify.inputSchema.properties.longitude.minimum, -180);
+      assert.equal(identify.inputSchema.properties.longitude.maximum, 180);
+      assert.equal(identify.inputSchema.properties.destinationLatitude.minimum, -90);
+      assert.equal(identify.inputSchema.properties.destinationLatitude.maximum, 90);
+      assert.equal(identify.inputSchema.properties.destinationLongitude.minimum, -180);
+      assert.equal(identify.inputSchema.properties.destinationLongitude.maximum, 180);
+      assert.equal(Object.hasOwn(identify.inputSchema.properties, 'accuracy'), false);
+      assert.ok(Array.isArray(identify.outputSchema.oneOf));
     }
     assert.equal(fixture.onError.length, 0);
   } finally { await fixture.close(); }

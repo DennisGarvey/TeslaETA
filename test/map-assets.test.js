@@ -1,8 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { Telemetry } from '../server/telemetry.js';
 import { Store } from '../server/store.js';
 import { createApp } from '../server/app.js';
+
+test('map pages preconnect to map tiles and preload both theme styles', () => {
+  for (const file of ['viewer.html', 'admin.html']) {
+    const html = readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8');
+    assert.match(html, /<link rel="preconnect" href="https:\/\/vector\.openstreetmap\.org" crossorigin>/);
+    for (const style of ['colorful', 'shadow']) {
+      assert.match(html, new RegExp(`<link rel="preload" href="/assets/map-styles/${style}\\.json" as="fetch" crossorigin>`));
+    }
+  }
+});
 
 test('vector styles and sprites are served locally while map tiles stay on OSM', async () => {
   const store = new Store(':memory:');

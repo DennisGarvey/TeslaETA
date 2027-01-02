@@ -327,3 +327,12 @@ button.map-button {
  .mcp-grant-actions{width:100%;justify-content:flex-start}
 }
 #mcp-grants-heading:focus{outline:3px solid #1687af;outline-offset:3px;border-radius:2px}
+
+.map-status{position:absolute;inset:0;display:grid;place-items:center;margin:0;padding:20px;color:#526366;font-size:14px;font-weight:500;letter-spacing:.01em;text-align:center;pointer-events:none;transition:opacity .18s ease,visibility 0s linear .18s}
+.map-wrap.map-ready .map-status{opacity:0;visibility:hidden}
+.map-wrap.map-error .map-status{color:#3c4b50;font-weight:600}
+#map{opacity:0;pointer-events:none;transition:opacity .18s ease}
+.map-wrap.map-ready #map{opacity:1;pointer-events:auto}
+.theme-dark .map-status{color:#b5b5ba}
+.theme-dark .map-wrap.map-error .map-status{color:#ededee}
+@media(prefers-reduced-motion:reduce){.map-status,#map{transition:none}}

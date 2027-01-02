@@ -14,12 +14,12 @@ export function followLocations(map, getPoints, fitPoints, button) {
     button.title = 'Fit both locations and resume automatic tracking';
   }
   function pause() { if (!fitting) { following = false; indicate(); } }
-  function update(force = false) {
+  function update(force = false, animate = false) {
     if (!following) return;
     const points = getPoints(), signature = JSON.stringify(points);
     if (!points.length || (!force && signature === lastPoints)) return;
     fitting = true;
-    try { fitPoints(points); lastPoints = signature; }
+    try { fitPoints(points, animate); lastPoints = signature; }
     finally { fitting = false; }
   }
   map.on('dragstart movestart zoomstart pitchstart', pause);
@@ -28,7 +28,7 @@ export function followLocations(map, getPoints, fitPoints, button) {
     map.resetPitch?.();
     following = true;
     indicate();
-    update(true);
+    update(true, true);
   };
   indicate();
   return { update };
@@ -43,7 +43,7 @@ export function followFleetLocations(map, getPoints, getSelectedPoint, fitAll, c
     button.title = selectedId == null ? 'Fit all vehicle locations and resume automatic tracking' : 'Fit all vehicle locations';
   }
   function pause() { if (!fitting) { following = false; indicate(); } }
-  function update(force = false) {
+  function update(force = false, animate = false) {
     if (!following) return;
     let selectedPoint = selectedId == null ? null : getSelectedPoint(selectedId);
     if (selectedId != null && !selectedPoint) {
@@ -54,8 +54,8 @@ export function followFleetLocations(map, getPoints, getSelectedPoint, fitAll, c
     if (!points.length || (!force && target === lastTarget)) return;
     fitting = true;
     try {
-      if (selectedId == null) fitAll(points);
-      else centerSelected(selectedPoint, force);
+      if (selectedId == null) fitAll(points, animate);
+      else centerSelected(selectedPoint, force, animate);
       lastTarget = target;
     } finally { fitting = false; }
   }
@@ -65,7 +65,7 @@ export function followFleetLocations(map, getPoints, getSelectedPoint, fitAll, c
   }
   function showAll() {
     map.resetPitch?.();
-    selectedId = null; following = true; onSelectionChange(null); indicate(); update(true);
+    selectedId = null; following = true; onSelectionChange(null); indicate(); update(true, true);
   }
   map.on('dragstart movestart zoomstart pitchstart', pause);
   map.on('resize', () => update(true));

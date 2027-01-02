@@ -47,27 +47,67 @@ export function enableTrackpadGestures(map) {
   });
 }
 
+function createMapStatus(container) {
+  const element = typeof container === 'string' ? document.getElementById?.(container) : container;
+  const parent = element?.parentElement;
+  if (!parent || typeof document.createElement !== 'function' || typeof parent.appendChild !== 'function') return null;
+  const status = document.createElement('p');
+  status.className = 'map-status';
+  status.setAttribute?.('role', 'status');
+  status.textContent = 'Loading map…';
+  parent.appendChild(status);
+  const set = (state, text) => {
+    parent.classList?.remove('map-loading', 'map-ready', 'map-error');
+    parent.classList?.add(`map-${state}`);
+    if (text != null) status.textContent = text;
+    if (status.dataset) status.dataset.state = state;
+  };
+  set('loading');
+  return {
+    ready() { set('ready'); },
+    fail() { set('error', 'Map unavailable'); },
+    destroy() {
+      parent.classList?.remove('map-loading', 'map-ready', 'map-error');
+      status.remove?.();
+    }
+  };
+}
+
 export function createVectorMap(container) {
   const dark = () => document.documentElement.classList.contains('theme-dark');
   const styleUrls = { light: lightStyle, dark: darkStyle };
   const styleCache = new Map();
-  for (const [name, url] of Object.entries(styleUrls)) {
-    fetch(url).then(response => {
-      if (!response.ok) throw new Error('Map style unavailable');
-      return response.json();
-    }).then(style => styleCache.set(name, absoluteStyleAssets(null, style))).catch(() => {});
-  }
+  const status = createMapStatus(container);
+  let currentStyleName = dark() ? 'dark' : 'light';
+  let appliedStyleName = null;
+  let styleLoaded = false, ready = false, loadTimeout = null;
   const map = new maplibregl.Map({
     container, style: { version: 8, sources: {}, layers: [] },
     center: [-98, 39], zoom: 4, maxZoom: 19,
     attributionControl: false, fadeDuration: 0
   });
   enableTrackpadGestures(map);
-  let currentStyleName = dark() ? 'dark' : 'light';
-  const setStyle = name => {
-    const current = styleCache.get(currentStyleName);
+  const clearLoadTimeout = () => {
+    if (loadTimeout != null) { clearTimeout(loadTimeout); loadTimeout = null; }
+  };
+  const markReady = () => {
+    if (ready) return;
+    ready = true;
+    clearLoadTimeout();
+    status?.ready();
+  };
+  const markUnavailable = () => {
+    if (ready) return;
+    clearLoadTimeout();
+    status?.fail();
+  };
+  loadTimeout = setTimeout(markUnavailable, 12000);
+  loadTimeout.unref?.();
+  const applyStyle = name => {
     const next = styleCache.get(name);
-    if (current && next && next.layers.every((layer, index) => layer.id === current.layers[index]?.id && map.getLayer(layer.id))) {
+    if (!next) return;
+    const current = appliedStyleName ? styleCache.get(appliedStyleName) : null;
+    if (current && next.layers.every((layer, index) => layer.id === current.layers[index]?.id && map.getLayer(layer.id))) {
       next.layers.forEach((layer, index) => {
         for (const [property, value] of Object.entries(layer.paint || {})) {
           if (JSON.stringify(value) !== JSON.stringify(current.layers[index].paint?.[property])) {
@@ -75,11 +115,33 @@ export function createVectorMap(container) {
           }
         }
       });
-    } else if (next) map.setStyle(structuredClone(next));
-    else map.setStyle(styleUrls[name], { transformStyle: absoluteStyleAssets });
-    currentStyleName = name;
+      appliedStyleName = name;
+    } else {
+      appliedStyleName = name;
+      styleLoaded = false;
+      map.setStyle(structuredClone(next));
+    }
   };
-  setStyle(currentStyleName);
+  const setStyle = name => {
+    currentStyleName = name;
+    applyStyle(name);
+  };
+  for (const [name, url] of Object.entries(styleUrls)) {
+    fetch(url).then(response => {
+      if (!response.ok) throw new Error('Map style unavailable');
+      return response.json();
+    }).then(style => {
+      styleCache.set(name, absoluteStyleAssets(null, style));
+      if (name === currentStyleName) applyStyle(name);
+    }).catch(() => {
+      if (name === currentStyleName && !appliedStyleName) markUnavailable();
+    });
+  }
+  map.on('style.load', () => { if (appliedStyleName != null) styleLoaded = true; });
+  map.on('render', () => { if (styleLoaded) markReady(); });
+  map.on('load', () => { if (styleLoaded) markReady(); });
+  map.on('error', () => { if (!ready) markUnavailable(); });
+  map.on('remove', () => { clearLoadTimeout(); status?.destroy(); });
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
   map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
   let priorDark = dark();
@@ -89,7 +151,7 @@ export function createVectorMap(container) {
   });
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
-  const move = options => map.easeTo({ ...options, duration: 350 });
+  const move = (options, animate = true) => map.easeTo({ ...options, duration: animate === false ? 0 : 350 });
   return {
     raw: map,
     on(events, callback) {
@@ -105,17 +167,17 @@ export function createVectorMap(container) {
     resetPitch() { if (map.getPitch() !== 0) map.setPitch(0); },
     invalidateSize() { map.resize(); },
     fitBounds(points, options = {}) {
-      const { paddingTopLeft = [0, 0], paddingBottomRight = [0, 0], maxZoom = 19 } = options;
+      const { paddingTopLeft = [0, 0], paddingBottomRight = [0, 0], maxZoom = 19, animate = true } = options;
       const padding = { top: paddingTopLeft[1], left: paddingTopLeft[0], bottom: paddingBottomRight[1], right: paddingBottomRight[0] };
-      if (points.length === 1) move({ center: latLng(points[0]), zoom: Math.min(maxZoom, 15) });
+      if (points.length === 1) move({ center: latLng(points[0]), zoom: Math.min(maxZoom, 15) }, animate);
       else {
         const bounds = new maplibregl.LngLatBounds();
         for (const point of points) bounds.extend(latLng(point));
-        map.fitBounds(bounds, { padding, maxZoom, duration: 350 });
+        map.fitBounds(bounds, { padding, maxZoom, duration: animate === false ? 0 : 350 });
       }
     },
-    setView(point, zoom) { move({ center: latLng(point), zoom }); },
-    panTo(point) { move({ center: latLng(point) }); },
+    setView(point, zoom, options = {}) { move({ center: latLng(point), zoom }, options.animate); },
+    panTo(point, options = {}) { move({ center: latLng(point) }, options.animate); },
     removeLayer(marker) { marker.remove(); }
   };
 }

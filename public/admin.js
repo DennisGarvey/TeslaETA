@@ -177,10 +177,10 @@ function initFleetMap() {
   fleetTracking = followFleetLocations(fleetMap,
     () => [...fleetMarkers.values()].map(marker => { const p = marker.getLatLng(); return [p.lat, p.lng]; }),
     id => { const p = fleetMarkers.get(id)?.getLatLng(); return p && [p.lat, p.lng]; },
-    points => fleetMap.fitBounds(vector ? points : L.latLngBounds(points), { ...safeFitPadding(fleetMap.getSize()), maxZoom: points.length > 1 ? 19 : 15, animate: false }),
-    (point, force) => {
-      if (force || fleetMap.getZoom() !== 15) fleetMap.setView(point, 15, { animate: false });
-      else fleetMap.panTo(point, { animate: false });
+    (points, animate) => fleetMap.fitBounds(vector ? points : L.latLngBounds(points), { ...safeFitPadding(fleetMap.getSize()), maxZoom: points.length > 1 ? 19 : 15, animate }),
+    (point, force, animate) => {
+      if (force || fleetMap.getZoom() !== 15) fleetMap.setView(point, 15, { animate });
+      else fleetMap.panTo(point, { animate });
     }, $('fleet-fit'), showFleetSelection);
   updateFleetMarkers();
   requestAnimationFrame(() => { fleetMap.invalidateSize(); fleetTracking.update(true); });

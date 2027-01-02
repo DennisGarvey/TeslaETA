@@ -7,12 +7,15 @@
   <title>Vehicle location · Tesla ETA</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="preconnect" href="https://vector.openstreetmap.org" crossorigin>
+  <link rel="preload" href="./map-styles/colorful.json" as="fetch" crossorigin>
+  <link rel="preload" href="./map-styles/shadow.json" as="fetch" crossorigin>
   <script src="./theme.js?v=1"></script>
   <link rel="stylesheet" href="./vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="./viewer.css?v=1">
+  <link rel="stylesheet" href="./viewer.css?v=2">
   <script defer src="./vendor/maplibre-gl.js"></script>
-  <script defer src="./mock-trip.js?v=2"></script>
-  <script defer src="./demo.js?v=1"></script>
+  <script defer src="./mock-trip.js?v=3"></script>
+  <script defer src="./demo.js?v=2"></script>
 </head>
 <body class="viewer-page">
   <header>
@@ -53,6 +56,7 @@
       </footer>
     </section>
     <section class="map-wrap" aria-label="Vehicle and navigation destination">
+      <p class="map-status" id="map-status" role="status">Loading map…</p>
       <div id="map"></div>
       <button id="fit" class="map-button" type="button" aria-label="Recenter" hidden></button>
     </section>

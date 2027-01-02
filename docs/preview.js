@@ -83,6 +83,44 @@ function prepareStyle(style) {
   };
 }
 
+// Start loading both theme styles immediately so the map is not waiting on
+// them when it enters the viewport. The map itself still initializes lazily.
+const stylesPromise = Promise.all(Object.entries({ light: 'colorful', dark: 'shadow' }).map(async ([name, file]) => {
+  const response = await fetch(asset(`map-styles/${file}.json`));
+  if (!response.ok) throw new Error('Map style unavailable');
+  return [name, prepareStyle(await response.json())];
+})).then(Object.fromEntries);
+stylesPromise.catch(() => {});
+
+let glyphRequest;
+function prepareGlyphs() {
+  glyphRequest ??= (async () => {
+    // The bundled glyph ranges are gzipped files named .pbf, and GitHub Pages
+    // serves them without Content-Encoding. Decompress them ahead of time so
+    // MapLibre can parse them, and serve an empty range for missing codepoints.
+    const glyphBase = asset('map-fonts/');
+    const glyphUrls = new Map();
+    const emptyGlyph = URL.createObjectURL(new Blob([new Uint8Array(0)], { type: 'application/x-protobuf' }));
+    await Promise.all(['noto_sans_regular', 'noto_sans_bold'].flatMap(font => ['0-255', '256-511'].map(async range => {
+      try {
+        const response = await fetch(`${glyphBase}${font}/${range}.pbf`);
+        if (!response.ok) return;
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const raw = bytes[0] === 0x1f && bytes[1] === 0x8b && 'DecompressionStream' in window
+          ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+          : bytes;
+        glyphUrls.set(`${font}/${range}`, URL.createObjectURL(new Blob([raw], { type: 'application/x-protobuf' })));
+      } catch { /* Fall back to an empty glyph range. */ }
+    })));
+    return (url, resourceType) => {
+      if (resourceType !== 'Glyphs' || !url.startsWith(glyphBase)) return { url };
+      const key = url.slice(glyphBase.length).replace(/\.pbf$/, '');
+      return { url: glyphUrls.get(key) || emptyGlyph };
+    };
+  })();
+  return glyphRequest;
+}
+
 function addMarker(map, coordinate, { svg, title, className, width, height, alignment = 'viewport', offset = [0, 0] }) {
   const element = document.createElement('div');
   element.className = `maplibregl-marker ${className}`;
@@ -99,9 +137,7 @@ function addMarker(map, coordinate, { svg, title, className, width, height, alig
     .addTo(map);
 }
 
-function safeFitPadding(map) {
-  const x = map.getContainer().clientWidth;
-  const y = map.getContainer().clientHeight;
+function fitPadding(x, y) {
   return {
     top: Math.min(84, Math.floor(y * 0.35)),
     left: Math.min(72, Math.floor(x * 0.25)),
@@ -110,26 +146,46 @@ function safeFitPadding(map) {
   };
 }
 
+function safeFitPadding(map) {
+  return fitPadding(map.getContainer().clientWidth, map.getContainer().clientHeight);
+}
+
 async function initializeMap() {
-  if (!window.maplibregl) return;
+  const mapNode = preview.querySelector('#preview-map');
+  const mapSection = preview.querySelector('.map-preview');
+  const mapStatus = preview.querySelector('#preview-map-status');
+  let revealed = false;
+  let loadTimeout;
+  const showError = message => {
+    mapNode.dataset.error = message;
+    if (revealed) return;
+    mapSection.classList.add('map-error');
+    if (mapStatus) mapStatus.textContent = 'Map unavailable';
+    window.clearTimeout(loadTimeout);
+  };
+
+  if (!window.maplibregl) {
+    showError('MapLibre unavailable');
+    return;
+  }
+  loadTimeout = window.setTimeout(() => showError('Map timed out'), 12000);
+
   try {
-    const styles = Object.fromEntries(await Promise.all(['light', 'dark'].map(async name => {
-      const response = await fetch(asset(`map-styles/${name === 'light' ? 'colorful' : 'shadow'}.json`));
-      if (!response.ok) throw new Error('Map style unavailable');
-      return [name, prepareStyle(await response.json())];
-    })));
+    const [styles, transformRequest] = await Promise.all([stylesPromise, prepareGlyphs()]);
     let currentStyle = preview.dataset.previewDark === 'true' ? 'dark' : 'light';
     const map = new maplibregl.Map({
       container: 'preview-map',
       style: structuredClone(styles[currentStyle]),
-      center: [-73.9710, 40.7588],
-      zoom: 13,
+      bounds: [sampleVehicle, sampleDestination],
+      fitBoundsOptions: { padding: fitPadding(mapNode.clientWidth, mapNode.clientHeight), maxZoom: 19 },
       maxZoom: 19,
       maxBounds: [[-74.28, 40.48], [-73.68, 40.94]],
-      attributionControl: false
+      attributionControl: false,
+      fadeDuration: 0,
+      transformRequest
     });
     map.on('error', event => {
-      preview.querySelector('#preview-map').dataset.error = event.error?.message || 'Map error';
+      mapNode.dataset.error = event.error?.message || 'Map error';
     });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
@@ -159,7 +215,8 @@ async function initializeMap() {
     }
     map.on('resize', () => { if (recenter.hidden) fit(); });
     recenter.addEventListener('click', fit);
-    map.on('load', () => {
+    const addRouteAndMarkers = () => {
+      if (map.getSource('tesla-route-line')) return;
       map.addSource('tesla-route-line', {
         type: 'geojson',
         data: {
@@ -192,12 +249,19 @@ async function initializeMap() {
         title: 'Navigation destination',
         svg: '<svg width="34" height="44" viewBox="0 0 34 44" aria-hidden="true"><path d="M17 42C14 36 3 26 3 17a14 14 0 1 1 28 0c0 9-11 19-14 25Z" fill="#22262b" stroke="white" stroke-width="2"/><circle cx="17" cy="17" r="5" fill="white"/></svg>'
       });
-      fit();
-      map.once('idle', () => preview.querySelector('.map-preview').classList.add('map-ready'));
+    };
+    map.once('style.load', addRouteAndMarkers);
+    map.on('load', () => {
+      addRouteAndMarkers();
       setMapAppearance(preview.dataset.previewDark === 'true' ? 'dark' : 'light');
+      if (revealed) return;
+      revealed = true;
+      window.clearTimeout(loadTimeout);
+      mapSection.classList.remove('map-error');
+      mapSection.classList.add('map-ready');
     });
   } catch (error) {
-    preview.querySelector('#preview-map').dataset.error = error.message;
+    showError(error.message);
     console.warn('Interactive map preview unavailable', error);
   }
 }
@@ -208,6 +272,6 @@ if ('IntersectionObserver' in window) {
       observer.disconnect();
       initializeMap();
     }
-  }, { rootMargin: '200px' });
+  }, { rootMargin: '600px 0px' });
   observer.observe(preview);
 } else initializeMap();

@@ -29,6 +29,26 @@ test('fits updated locations, preserves user pan/zoom, and resumes on recenter',
   button.onclick(); assert.equal(calls, 5);
   listeners.get('resize')(); assert.equal(calls, 6);
 });
+test('automatic fits stay immediate while recenter buttons animate', () => {
+  const listeners = new Map();
+  const map = { on(events, fn) { for (const event of events.split(' ')) listeners.set(event, fn); } };
+  const button = {};
+  const animations = [];
+  const locations = new Map([['1', [40, -74]], ['2', [41, -73]]]);
+  const tracking = followFleetLocations(map, () => [...locations.values()], id => locations.get(id),
+    (points, animate) => animations.push(['all', animate]),
+    (point, force, animate) => animations.push(['selected', animate]),
+    button, () => {});
+  tracking.update();
+  assert.deepEqual(animations.at(-1), ['all', false]);
+  tracking.select('2');
+  assert.deepEqual(animations.at(-1), ['selected', false]);
+  listeners.get('resize')();
+  assert.deepEqual(animations.at(-1), ['selected', false]);
+  button.onclick();
+  assert.deepEqual(animations.at(-1), ['all', true]);
+});
+
 test('fleet selection follows one vehicle and show all restores fleet tracking', () => {
   const listeners = new Map();
   const map = { on(events, fn) { for (const event of events.split(' ')) listeners.set(event, fn); } };

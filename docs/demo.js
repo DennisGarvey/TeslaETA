@@ -128,51 +128,83 @@
     });
   }
 
+  const fitPadding = (x, y) => ({
+    top: Math.min(84, Math.floor(y * 0.35)),
+    left: Math.min(72, Math.floor(x * 0.25)),
+    bottom: Math.min(56, Math.floor(y * 0.25)),
+    right: Math.min(88, Math.floor(x * 0.35))
+  });
+
   async function initializeMap() {
-    if (!window.maplibregl) return;
+    const mapNode = $('map');
+    const mapSection = document.querySelector('.map-wrap');
+    const mapStatus = $('map-status');
+    let revealed = false;
+    let loadTimeout;
+    const showError = message => {
+      mapNode.dataset.error = message;
+      if (revealed) return;
+      mapSection.classList.add('map-error');
+      if (mapStatus) mapStatus.textContent = 'Map unavailable';
+      window.clearTimeout(loadTimeout);
+    };
+
+    if (!window.maplibregl) {
+      showError('MapLibre unavailable');
+      return;
+    }
+    loadTimeout = window.setTimeout(() => showError('Map timed out'), 12000);
+
     try {
-      const styles = Object.fromEntries(await Promise.all([['light', 'colorful'], ['dark', 'shadow']].map(async ([name, file]) => {
+      const stylesRequest = Promise.all([['light', 'colorful'], ['dark', 'shadow']].map(async ([name, file]) => {
         const response = await fetch(asset(`map-styles/${file}.json`));
         if (!response.ok) throw new Error('Map style unavailable');
         return [name, prepareStyle(await response.json())];
-      })));
-      const dark = () => document.documentElement.classList.contains('theme-dark');
-      let currentStyle = dark() ? 'dark' : 'light';
-      const lngs = fitPoints.map(point => point[0]);
-      const lats = fitPoints.map(point => point[1]);
+      })).then(Object.fromEntries);
 
       // The bundled glyph ranges are gzipped files named .pbf, and GitHub Pages
       // serves them without Content-Encoding. Decompress them ahead of time so
       // MapLibre can parse them, and serve an empty range for missing codepoints.
-      const glyphBase = asset('map-fonts/');
-      const glyphUrls = new Map();
-      const emptyGlyph = URL.createObjectURL(new Blob([new Uint8Array(0)], { type: 'application/x-protobuf' }));
-      await Promise.all(['noto_sans_regular', 'noto_sans_bold'].flatMap(font => ['0-255', '256-511'].map(async range => {
-        try {
-          const response = await fetch(`${glyphBase}${font}/${range}.pbf`);
-          if (!response.ok) return;
-          const bytes = new Uint8Array(await response.arrayBuffer());
-          const raw = bytes[0] === 0x1f && bytes[1] === 0x8b && 'DecompressionStream' in window
-            ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-            : bytes;
-          glyphUrls.set(`${font}/${range}`, URL.createObjectURL(new Blob([raw], { type: 'application/x-protobuf' })));
-        } catch { /* Fall back to an empty glyph range. */ }
-      })));
-      const transformRequest = (url, resourceType) => {
-        if (resourceType !== 'Glyphs' || !url.startsWith(glyphBase)) return { url };
-        const key = url.slice(glyphBase.length).replace(/\.pbf$/, '');
-        return { url: glyphUrls.get(key) || emptyGlyph };
-      };
+      const glyphRequest = (async () => {
+        const glyphBase = asset('map-fonts/');
+        const glyphUrls = new Map();
+        const emptyGlyph = URL.createObjectURL(new Blob([new Uint8Array(0)], { type: 'application/x-protobuf' }));
+        await Promise.all(['noto_sans_regular', 'noto_sans_bold'].flatMap(font => ['0-255', '256-511'].map(async range => {
+          try {
+            const response = await fetch(`${glyphBase}${font}/${range}.pbf`);
+            if (!response.ok) return;
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            const raw = bytes[0] === 0x1f && bytes[1] === 0x8b && 'DecompressionStream' in window
+              ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+              : bytes;
+            glyphUrls.set(`${font}/${range}`, URL.createObjectURL(new Blob([raw], { type: 'application/x-protobuf' })));
+          } catch { /* Fall back to an empty glyph range. */ }
+        })));
+        return (url, resourceType) => {
+          if (resourceType !== 'Glyphs' || !url.startsWith(glyphBase)) return { url };
+          const key = url.slice(glyphBase.length).replace(/\.pbf$/, '');
+          return { url: glyphUrls.get(key) || emptyGlyph };
+        };
+      })();
+
+      const [styles, transformRequest] = await Promise.all([stylesRequest, glyphRequest]);
+      const dark = () => document.documentElement.classList.contains('theme-dark');
+      let currentStyle = dark() ? 'dark' : 'light';
+      const bounds = new maplibregl.LngLatBounds();
+      for (const point of fitPoints) bounds.extend(point);
 
       const map = new maplibregl.Map({
         container: 'map',
         style: structuredClone(styles[currentStyle]),
-        center: [(Math.min(...lngs) + Math.max(...lngs)) / 2, (Math.min(...lats) + Math.max(...lats)) / 2],
-        zoom: 12.5,
+        bounds,
+        fitBoundsOptions: { padding: fitPadding(mapNode.clientWidth, mapNode.clientHeight), maxZoom: 19 },
         maxZoom: 19,
         attributionControl: false,
         fadeDuration: 0,
         transformRequest
+      });
+      map.on('error', event => {
+        mapNode.dataset.error = event.error?.message || 'Map error';
       });
       enableTrackpadGestures(map);
       map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
@@ -248,24 +280,15 @@
       });
 
       const recenter = $('fit');
-      const bounds = new maplibregl.LngLatBounds();
-      for (const point of fitPoints) bounds.extend(point);
-      let following = true, fitting = false, lastPoints = '';
       const pointsSignature = JSON.stringify(fitPoints);
+      let following = true, fitting = false, lastPoints = pointsSignature;
       function indicate() {
         recenter.hidden = following;
         recenter.title = 'Fit both locations and resume automatic tracking';
       }
       function fitMap() {
-        const x = map.getContainer().clientWidth;
-        const y = map.getContainer().clientHeight;
         map.fitBounds(bounds, {
-          padding: {
-            top: Math.min(84, Math.floor(y * 0.35)),
-            left: Math.min(72, Math.floor(x * 0.25)),
-            bottom: Math.min(56, Math.floor(y * 0.25)),
-            right: Math.min(88, Math.floor(x * 0.35))
-          },
+          padding: fitPadding(map.getContainer().clientWidth, map.getContainer().clientHeight),
           maxZoom: 19,
           duration: 350
         });
@@ -298,10 +321,14 @@
 
       map.on('load', () => {
         ensureRoute();
-        update(true);
+        if (revealed) return;
+        revealed = true;
+        window.clearTimeout(loadTimeout);
+        mapSection.classList.remove('map-error');
+        mapSection.classList.add('map-ready');
       });
     } catch (error) {
-      $('map').dataset.error = error.message;
+      showError(error.message);
       console.warn('Map unavailable', error);
     }
   }

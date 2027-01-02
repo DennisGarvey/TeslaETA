@@ -11,11 +11,14 @@
   <title>Tesla ETA — ETA sharing for TeslaMate</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="preconnect" href="https://vector.openstreetmap.org" crossorigin>
+  <link rel="preload" href="./map-styles/colorful.json" as="fetch" crossorigin>
+  <link rel="preload" href="./map-styles/shadow.json" as="fetch" crossorigin>
   <link rel="stylesheet" href="./vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="./style.css?v=5">
+  <link rel="stylesheet" href="./style.css?v=11">
   <script src="./vendor/maplibre-gl.js" defer></script>
-  <script src="./mock-trip.js?v=2" defer></script>
-  <script src="./preview.js?v=8" defer></script>
+  <script src="./mock-trip.js?v=3" defer></script>
+  <script src="./preview.js?v=9" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -29,7 +32,7 @@
         <a href="#features">Features</a>
         <a href="#deploy">Deploy</a>
       </nav>
-      <a class="header-link" href="https://github.com/DennisGarvey/TeslaETA" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="header-link" href="https://github.com/DennisGarvey/TeslaETA" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .5C5.73.5.5 5.73.5 12c0 5.01 3.25 9.26 7.76 10.76.57.11.78-.25.78-.55 0-.27-.01-1.16-.02-2.1-3.16.69-3.83-1.34-3.83-1.34-.52-1.31-1.26-1.66-1.26-1.66-1.03-.7.08-.69.08-.69 1.14.08 1.74 1.17 1.74 1.17 1.01 1.73 2.65 1.23 3.3.94.1-.73.4-1.23.72-1.51-2.52-.29-5.17-1.26-5.17-5.61 0-1.24.44-2.25 1.17-3.04-.12-.29-.51-1.44.11-3 0 0 .95-.3 3.12 1.16a10.86 10.86 0 0 1 5.68 0c2.17-1.47 3.12-1.16 3.12-1.16.62 1.56.23 2.71.11 3 .73.79 1.17 1.8 1.17 3.04 0 4.36-2.65 5.32-5.18 5.61.41.35.77 1.03.77 2.08 0 1.5-.02 2.71-.02 3.08 0 .31.21.67.79.55C20.25 21.26 23.5 17.01 23.5 12 23.5 5.73 18.27.5 12 .5Z"/></svg>GitHub</a>
     </div>
   </header>
 
@@ -68,7 +71,7 @@
               <div class="preview-metrics" aria-live="polite">
                 <div><strong id="preview-minutes">8</strong><span>min remaining</span></div>
                 <div><strong id="preview-speed">30</strong><span id="preview-speed-unit">mph</span></div>
-                <div><strong id="preview-distance">3.0</strong><span id="preview-distance-unit">mi remaining</span></div>
+                <div><strong id="preview-distance">2.8</strong><span id="preview-distance-unit">mi remaining</span></div>
               </div>
               <div class="preview-details">
                 <span>Battery at arrival <strong id="preview-battery">58%</strong></span>
@@ -80,32 +83,7 @@
               </div>
             </section>
             <section class="map-preview" aria-label="Vehicle and navigation destination">
-              <div class="map-fallback" aria-hidden="true">
-              <svg class="street-map" viewBox="0 0 640 590" preserveAspectRatio="xMidYMid slice">
-                <rect width="640" height="590" fill="#e6e5df"/>
-                <g fill="#ddddd6">
-                  <path d="M20 80h120v90H20zM170 40h120v95H170zM370 35h190v92H370zM45 250h145v96H45zM235 230h115v120H235zM420 270h165v90H420zM55 430h160v100H55zM270 440h135v100H270zM470 420h105v120H470z"/>
-                </g>
-                <g fill="none" stroke="#faf9f6" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M-40 204 164 201 354 145 680 149"/><path d="M-20 398 198 394 360 380 665 376"/>
-                  <path d="M157-30 153 195 214 399 221 630"/><path d="M380-20 377 156 408 375 418 620"/>
-                  <path d="M555-20 550 170 592 385 595 620"/>
-                  <path d="M-20 41 104 37 227 45 338-15"/><path d="M-10 545 133 538 276 559 417 590"/>
-                  <path d="M50 200 70 82 153 40"/><path d="M367 150 420 273 556 375"/>
-                </g>
-                <g fill="none" stroke="#cfcec6" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M-30 310C100 307 190 323 280 287S470 201 680 225"/>
-                </g>
-                <path d="M-30 310C100 307 190 323 280 287S470 201 680 225" fill="none" stroke="#f5f3ee" stroke-width="14" stroke-linecap="round"/>
-                <g fill="none" stroke="#fbfaf7" stroke-width="5" opacity=".85">
-                  <path d="M39 41v125m229-108v119m205-135v141M70 433v91m228-222v90m202-116v87"/>
-                </g>
-              </svg>
-              <div class="map-control"><span>+</span><span>−</span></div>
-              <div class="destination-point"><svg viewBox="0 0 38 48"><path d="M19 46C15 39 3 27 3 18a16 16 0 1 1 32 0c0 9-12 21-16 28Z"/><circle cx="19" cy="18" r="5"/></svg></div>
-              <div class="vehicle-point"><svg viewBox="0 0 48 48"><path d="M24 3 43 44 24 35 5 44Z"/></svg></div>
-              <span class="map-attribution">Map illustration</span>
-              </div>
+              <p class="map-status" id="preview-map-status" role="status">Loading map…</p>
               <div id="preview-map" class="preview-map" role="region" aria-label="Interactive map showing the vehicle and navigation destination"></div>
               <button id="preview-recenter" class="preview-recenter" type="button" aria-label="Recenter" hidden></button>
             </section>
@@ -133,7 +111,7 @@
         <article class="feature-row">
           <span class="feature-number">03</span>
           <h3>Time-limited links</h3>
-          <p>Choose a vehicle and expiry, share the link, and revoke it whenever you need to. The admin page shows how many viewing tabs are open.</p>
+          <p>Choose a vehicle and expiry, share the link, and revoke it whenever you need to. The admin page shows how many viewers are watching the shared URL.</p>
         </article>
         <article class="feature-row">
           <span class="feature-number">04</span>
@@ -142,8 +120,8 @@
         </article>
         <article class="feature-row">
           <span class="feature-number">05</span>
-          <h3>MCP server access</h3>
-          <p>Connect an MCP client such as Grok to find your vehicle and create time-limited sharing links on request, then send the link to a friend without opening the admin page. Access is approved in the browser and can be revoked anytime from Settings.</p>
+          <h3>MCP Endpoint</h3>
+          <p>Connect an AI assistant to create sharing links on request. Ask Grok in your Tesla to text someone a link without opening the admin page.</p>
         </article>
       </div>
     </section>

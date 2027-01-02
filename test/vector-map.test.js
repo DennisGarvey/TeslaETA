@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { followLocations, followFleetLocations } from '../public/map-follow.js';
 
 class MapStub {
-  constructor(options) { this.options = options; this.listeners = new Map(); this.fits = []; this.centers = []; this.styles = []; this.paints = []; }
+  constructor(options) { this.options = options; this.listeners = new Map(); this.fits = []; this.fitOptions = []; this.centers = []; this.styles = []; this.paints = []; }
   on(event, callback) {
     const listeners = this.listeners.get(event) || [];
     listeners.push(callback); this.listeners.set(event, listeners);
@@ -16,7 +16,7 @@ class MapStub {
   getContainer() { return { clientWidth: 900, clientHeight: 600, addEventListener() {}, removeEventListener() {} }; }
   getPitch() { return this.pitch ?? 0; }
   setPitch(pitch) { this.pitch = pitch; this.emit('movestart'); this.emit('pitchstart'); }
-  fitBounds(bounds) { this.fits.push(bounds.points); this.emit('movestart'); this.emit('zoomstart'); }
+  fitBounds(bounds, options) { this.fits.push(bounds.points); this.fitOptions.push(options); this.emit('movestart'); this.emit('zoomstart'); }
   easeTo(options) { this.centers.push(options); this.emit('movestart'); this.emit('zoomstart'); }
   resize() { this.emit('movestart'); this.emit('resize'); this.emit('moveend'); }
 }
@@ -124,10 +124,82 @@ test('theme changes use immediate paint updates without rebuilding the map or ch
   dark = true; observers[0]();
   assert.equal(map.raw.styles.length, styleChanges);
   assert.deepEqual(map.raw.paints, [
+    { id: 'background', property: 'background-color', value: '#222222' },
     { id: 'background', property: 'background-color', value: '#ffffff' },
     { id: 'background', property: 'background-color', value: '#222222' }
   ]);
   assert.equal(map.raw.fits.length, 0); assert.equal(map.raw.centers.length, 0);
+});
+
+test('vector map fetches each theme style once and reuses it for theme switches', async t => {
+  const { createVectorMap } = await withVectorMap(t);
+  const requests = [];
+  globalThis.fetch = async url => {
+    requests.push(url);
+    return { ok: true, json: async () => ({
+      version: 8, glyphs: '/fonts/{fontstack}/{range}.pbf', sprite: [], sources: {},
+      layers: [{ id: 'background', type: 'background', paint: { 'background-color': url.includes('shadow') ? '#222222' : '#ffffff' } }]
+    }) };
+  };
+  const map = createVectorMap('map');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.sort(), ['/assets/map-styles/colorful.json', '/assets/map-styles/shadow.json']);
+  assert.equal(map.raw.styles.length, 1);
+  assert.deepEqual(map.raw.style.transition, { duration: 0, delay: 0 });
+  assert.equal(map.raw.styles[0].glyphs, 'http://localhost/fonts/{fontstack}/{range}.pbf');
+});
+
+test('vector map shows loading and unavailable states until its first render', async t => {
+  const { createVectorMap } = await withVectorMap(t);
+  const classes = new Set();
+  const wrapper = {
+    classList: {
+      add(...names) { names.forEach(name => classes.add(name)); },
+      remove(...names) { names.forEach(name => classes.delete(name)); }
+    },
+    appendChild(element) { wrapper.status = element; }
+  };
+  const status = { dataset: {}, textContent: '', setAttribute() {}, remove() { status.removed = true; } };
+  globalThis.document.getElementById = id => ({ id, parentElement: wrapper });
+  globalThis.document.createElement = () => status;
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({
+    version: 8, glyphs: '/fonts/{fontstack}/{range}.pbf', sprite: [], sources: {},
+    layers: [{ id: 'background', type: 'background', paint: { 'background-color': '#ffffff' } }]
+  }) });
+  const map = createVectorMap('map');
+  assert.equal(status.textContent, 'Loading map…');
+  assert.equal(classes.has('map-loading'), true);
+  map.raw.emit('error');
+  assert.equal(status.textContent, 'Map unavailable');
+  assert.equal(classes.has('map-error'), true);
+  await new Promise(resolve => setImmediate(resolve));
+  map.raw.emit('style.load');
+  map.raw.emit('render');
+  assert.equal(classes.has('map-ready'), true);
+  assert.equal(classes.has('map-error'), false);
+  assert.equal(status.dataset.state, 'ready');
+  map.raw.emit('remove');
+  assert.equal(status.removed, true);
+  assert.equal(classes.has('map-ready'), false);
+});
+
+test('vector map honors animate false for immediate fits and camera moves', async t => {
+  const { createVectorMap } = await withVectorMap(t);
+  const map = createVectorMap('map');
+  map.fitBounds([[40, -74], [41, -73]], { animate: false });
+  assert.equal(map.raw.fitOptions.at(-1).duration, 0);
+  map.fitBounds([[40, -74]], { animate: false });
+  assert.equal(map.raw.centers.at(-1).duration, 0);
+  map.setView([40, -74], 15, { animate: false });
+  assert.equal(map.raw.centers.at(-1).duration, 0);
+  map.panTo([40, -74], { animate: false });
+  assert.equal(map.raw.centers.at(-1).duration, 0);
+  map.fitBounds([[40, -74], [41, -73]]);
+  assert.equal(map.raw.fitOptions.at(-1).duration, 350);
+  map.setView([40, -74], 15);
+  assert.equal(map.raw.centers.at(-1).duration, 350);
+  map.panTo([40, -74]);
+  assert.equal(map.raw.centers.at(-1).duration, 350);
 });
 
 test('vehicle arrows follow map bearing and pitch while destination pins and fleet numbers stay upright', async t => {

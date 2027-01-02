@@ -83,7 +83,7 @@ Local preview (`LOCAL_PREVIEW=true`, used by `npm run dev`) binds to `127.0.0.1`
 - `list_shares` (`shares:read`) — sharing links, URLs for active recoverable links, and active viewer tab counts (currently connected live streams, not unique or historical viewers).
 - `create_share` (`shares:create`) — creates a read-only link for a vehicle's destination, location, and ETA with an optional name and an expiry up to 7 days (default 4 hours); it cannot control the vehicle. When Grok is running in the user's Tesla and no expiry is requested, it sets the duration to the vehicle's remaining minutes to arrival from the local vehicle tools, rounded up, plus 30 minutes, falling back to 4 hours if remaining time is unavailable.
 
-Sharing links show read-only trip information such as destination, location, and estimated time to arrival and cannot control or modify the vehicle. Treat links as secrets, and revoke them when no longer needed. Links created through MCP use the sharing URL configured under **Admin → Settings**.
+Sharing links show read-only trip information such as destination, location, and estimated time to arrival and cannot control or modify the vehicle. Treat links as secrets, and revoke them when no longer needed. Links created through MCP use the sharing URL configured under **Admin → Settings**. When running in a user's Tesla, Grok should avoid reading sharing URLs aloud unless the user specifically asks.
 
 Runaway or accidental link creation is capped at 100 active links and 500 retained links (active plus recently expired); revoking links frees capacity immediately, and expired links free active capacity and are pruned after 24 hours.
 

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createLogger, errorDetails } from '../server/logger.js';
 import { MqttConnection, normalizeSettings } from '../server/mqtt.js';
@@ -136,9 +137,18 @@ test('admin logs contain internal link IDs and safe error details, without reque
   } finally { await new Promise(resolve => server.close(resolve)); store.db.close(); }
 });
 
-function launch(env) {
+async function freePort() {
+  const server = createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  await new Promise(resolve => server.close(resolve));
+  return port;
+}
+
+async function launch(env) {
+  const port = await freePort();
   const child = spawn(process.execPath, [fileURLToPath(new URL('../server/index.js', import.meta.url))], {
-    env: { PORT: '0', PUBLIC_ORIGIN: 'https://eta.example.com', ADMIN_AUTH_MODE: 'external', DATABASE_PATH: ':memory:', ...env }
+    env: { PORT: String(port), PUBLIC_ORIGIN: 'https://eta.example.com', ADMIN_AUTH_MODE: 'external', DATABASE_PATH: ':memory:', ...env }
   });
   const output = { stdout: '', stderr: '' };
   child.stdout.on('data', chunk => { output.stdout += chunk; });
@@ -147,7 +157,7 @@ function launch(env) {
 }
 
 test('server startup reports the auth mode and MQTT source, then logs a clean container shutdown', { timeout: 10000 }, async t => {
-  const { child, output, exited } = launch();
+  const { child, output, exited } = await launch();
   t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
   await new Promise((resolve, reject) => {
     child.stdout.on('data', () => { if (output.stdout.includes('Tesla ETA listening')) resolve(); });
@@ -162,10 +172,25 @@ test('server startup reports the auth mode and MQTT source, then logs a clean co
 });
 
 test('startup failure is actionable without printing the invalid URL or an unsanitized stack', { timeout: 10000 }, async t => {
-  const { child, output, exited } = launch({ PUBLIC_ORIGIN: 'private-invalid-origin' });
+  const { child, output, exited } = await launch({ PUBLIC_ORIGIN: 'private-invalid-origin' });
   t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
   assert.equal((await exited)[0], 1);
   assert.match(output.stderr, /ERROR Startup failed reason="Invalid URL" code="ERR_INVALID_URL"/);
   assert.ok(!output.stderr.includes('private-invalid-origin'));
   assert.ok(!output.stderr.includes('at loadConfig'));
+});
+
+
+test('startup rejects invalid PORT and non-origin PUBLIC_ORIGIN with whitelisted safe messages', { timeout: 10000 }, async t => {
+  for (const { env, expected, secret } of [
+    { env: { PORT: 'private-not-a-port' }, expected: 'PORT must be an integer from 1 to 65535.', secret: 'private-not-a-port' },
+    { env: { PUBLIC_ORIGIN: 'https://eta.example.com/private-path?secret=1' }, expected: 'PUBLIC_ORIGIN must be an origin without a path, credentials, query, or fragment.', secret: 'private-path' }
+  ]) {
+    const { child, output, exited } = await launch(env);
+    t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
+    assert.equal((await exited)[0], 1);
+    assert.match(output.stderr, new RegExp(`ERROR Startup failed reason="${expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+    assert.ok(!output.stderr.includes(secret));
+    assert.ok(!output.stderr.includes('at loadConfig'));
+  }
 });

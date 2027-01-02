@@ -34,7 +34,8 @@ function start() {
     cloudflare: !!(process.env.CF_ACCESS_CLIENT_ID || process.env.CF_ACCESS_CLIENT_SECRET),
     clientId: process.env.CF_ACCESS_CLIENT_ID || '', clientSecret: process.env.CF_ACCESS_CLIENT_SECRET || ''
   }));
-  const server = createApp({ telemetry, store, config, connection }).listen(port, localPreview ? '127.0.0.1' : '0.0.0.0', () => {
+  const app = createApp({ telemetry, store, config, connection });
+  const server = app.listen(port, localPreview ? '127.0.0.1' : '0.0.0.0', () => {
     logger.info('Tesla ETA listening', { port: server.address().port, adminAuth: localPreview ? 'local preview' : config.adminAuthMode, mqttSettings });
   });
   server.on('error', error => {
@@ -42,14 +43,48 @@ function start() {
     process.exit(1);
   });
   let stopping = false;
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
-    if (stopping) return;
+  async function shutdown(signal) {
+    if (stopping) {
+      logger.warn('Forced shutdown', { signal });
+      server.closeAllConnections?.();
+      process.exit(1);
+    }
     stopping = true;
     logger.info('Shutting down', { signal });
     clearInterval(expiredLinkCleanup);
     connection.close();
-    server.close(() => { store.db.close(); process.exit(0); });
-    server.closeAllConnections();
+    const serverClosed = new Promise(resolve => server.close(() => resolve()));
+    server.closeAllConnections?.();
+    let timer;
+    try {
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Shutdown timed out')), 10_000);
+      });
+      await Promise.race([
+        (async () => {
+          try { await app.locals.mcp?.close?.(); }
+          catch (error) { logger.error('MCP shutdown failed', errorDetails(error)); }
+          await serverClosed;
+        })(),
+        timeout
+      ]);
+    } catch {
+      clearTimeout(timer);
+      logger.error('Shutdown timed out');
+      server.closeAllConnections?.();
+      try { store.db.close(); } catch {}
+      process.exit(1);
+    }
+    clearTimeout(timer);
+    store.db.close();
+    process.exit(0);
+  }
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
+    shutdown(signal).catch(error => {
+      logger.error('Shutdown failed', errorDetails(error));
+      try { store.db.close(); } catch {}
+      process.exit(1);
+    });
   });
 }
 

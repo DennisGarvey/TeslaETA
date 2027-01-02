@@ -30,9 +30,14 @@ const reasons = {
 const mqttReasons = { 1: 'Unsupported MQTT version', 2: 'MQTT client ID rejected', 3: 'Broker unavailable', 4: 'Broker credentials rejected', 5: 'Broker authorization rejected', 128: 'Broker rejected the connection', 132: 'Unsupported MQTT version', 133: 'MQTT client ID rejected', 134: 'Broker credentials rejected', 135: 'Broker authorization rejected', 136: 'Broker unavailable', 137: 'Broker busy', 151: 'Broker quota exceeded' };
 const safeMessages = new Set([
   'ADMIN_AUTH_MODE must be cloudflare or external.',
+  'PORT must be an integer from 1 to 65535.',
   'Set PUBLIC_ORIGIN to the public HTTPS origin.', 'PUBLIC_ORIGIN must use HTTPS.',
+  'PUBLIC_ORIGIN must be an origin without a path, credentials, query, or fragment.',
   'Configure CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_ADMIN_AUD, or set ADMIN_AUTH_MODE=external when another service protects /admin.',
   'Use your HTTPS cloudflareaccess.com team domain.', 'Invalid sharing-link encryption key',
+  'Configure CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_ADMIN_AUD to enable MCP.',
+  'Configure CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_ADMIN_AUD to enable MCP OAuth.',
+  'Pre-registered OAuth clients must be an array of client metadata objects.',
   'Sharing-link integrity check failed', 'connack timeout', 'Keepalive timeout',
   'Enter an MQTT URL.', 'Select an MQTT transport.', 'Enter a complete MQTT URL including its protocol.',
   'Use a ws:// or wss:// URL.', 'Use an mqtt:// or mqtts:// URL.',
@@ -56,6 +61,6 @@ export function errorDetails(error) {
   const status = /^Unexpected server response: (\d{3})$/.exec(message);
   if (status) return { reason: 'WebSocket handshake rejected', httpStatus: Number(status[1]) };
   if (message === 'Unsupported state or unable to authenticate data') return { reason: 'Stored data could not be decrypted; check the database encryption key' };
-  const source = typeof error?.stack === 'string' ? /server\/(?:app|config|index|logger|mqtt|read-only|sharing-settings|store|stream|telemetry|viewers)\.js:\d+(?=:\d+)/.exec(error.stack)?.[0] : undefined;
+  const source = typeof error?.stack === 'string' ? /server\/(?:access-auth|app|config|index|logger|mcp|mqtt|oauth(?:-[a-z]+)?|read-only|share-service|sharing-settings|store|stream|telemetry|viewers)\.js:\d+(?=:\d+)/.exec(error.stack)?.[0] : undefined;
   return { reason: 'Unexpected error', ...(source ? { source } : {}) };
 }

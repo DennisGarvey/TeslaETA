@@ -12,6 +12,13 @@ const fleetMarkers = new Map();
 const fleetMarkerStyles = new Map();
 let fleetMap, fleetTracking, latestCars = [];
 let carOptionsKey = '', fleetRowsKey = '';
+let mcpEnabled = false, mcpConfigUrl = '', mcpGrants = [], mcpLoaded = false, mcpLoading = false, mcpSeq = 0, mcpConfirmingId = null, mcpRevokingId = null, mcpRenderedKey = null, mcpMessageIsError = false;
+const mcpScopeLabels = new Map([
+  ['vehicles:read', 'View vehicles'],
+  ['shares:read', 'View sharing links'],
+  ['shares:create', 'Create sharing links']
+]);
+const MCP_REVOKE_TIMEOUT_MS = 15000;
 const fleetArrow = heading => L.divIcon({ className: 'vehicle-marker fleet-arrow', iconSize: [46, 46], iconAnchor: [23, 23], html: `<svg width="46" height="46" viewBox="0 0 46 46" style="transform:rotate(${Number(heading) || 0}deg)"><path d="M23 3L40 41L23 32L6 41Z" fill="#e82127" stroke="white" stroke-width="3" stroke-linejoin="round"/></svg>` });
 const fleetNumber = number => L.divIcon({ className: 'fleet-icon', iconSize: [30, 30], iconAnchor: [15, 15], html: `<span>${number}</span>` });
 const shareIcon = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m0 0 4 4m-4-4L8 7M5 11v9h14v-9"/></svg>';
@@ -242,7 +249,7 @@ async function refresh() {
     if (displayedShareId && !shares.some(share => share.id === displayedShareId && share.expires_at > Date.now())) {
       displayedShareId = null; $('created').hidden = true; $('url').value = ''; $('open').removeAttribute('href'); $('message').textContent = '';
     }
-    if (!$('settings-panel').hidden) { const settings = await api('connection'); setConnectionStatus(settings.status || 'Not configured'); }
+    if (!$('settings-panel').hidden) { loadMcp(); const settings = await api('connection'); setConnectionStatus(settings.status || 'Not configured'); }
     const activeShares = shares.filter(share => share.recoverable && share.expires_at > Date.now());
     const activeIds = new Set(activeShares.map(share => share.id));
     for (const id of shareUrls.keys()) if (!activeIds.has(id)) shareUrls.delete(id);
@@ -393,6 +400,250 @@ function showConnection(settings) {
   $('connection-message').textContent = '';
   connectionFields();
 }
+function setMcpMessage(text, isError = false) {
+  const element = $('mcp-message');
+  if (element.textContent !== text) element.textContent = text;
+  element.classList.toggle('form-error', isError);
+  mcpMessageIsError = isError && !!text;
+}
+function formatMcpDate(timestamp) {
+  return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Unknown';
+}
+function sameGrantId(a, b) { return a != null && b != null && String(a) === String(b); }
+function mcpButton(grantId, action) {
+  return [...$('mcp-grants').querySelectorAll('button')].find(button => button.dataset.action === action && sameGrantId(button.dataset.grantId, grantId));
+}
+function focusMcpFallback(preferredGrantId) {
+  const preferred = preferredGrantId != null ? mcpButton(preferredGrantId, 'revoke') : null;
+  const revoke = preferred && !preferred.disabled
+    ? preferred
+    : [...$('mcp-grants').querySelectorAll('button[data-action="revoke"]')].find(button => !button.disabled);
+  if (revoke) revoke.focus();
+  else $('mcp-grants-heading').focus();
+}
+function renderMcpConfig(enabled, url) {
+  const input = $('mcp-url'), button = $('mcp-copy-url');
+  const disabled = !enabled || !url;
+  $('mcp-disabled').hidden = enabled;
+  $('mcp-enabled-content').hidden = !enabled;
+  const value = enabled ? url : '';
+  if (input.value !== value) input.value = value;
+  const placeholder = enabled ? (url ? '' : 'MCP URL unavailable') : '';
+  if (input.placeholder !== placeholder) input.placeholder = placeholder;
+  if (button.disabled !== disabled) button.disabled = disabled;
+}
+function mcpApprover(grant) {
+  for (const value of [grant?.approverLabel, grant?.approver, grant?.label, grant?.userEmail]) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return 'Proxy-authenticated admin';
+}
+function mcpGrantsKey() {
+  return JSON.stringify({
+    loaded: mcpLoaded,
+    confirming: mcpConfirmingId == null ? null : String(mcpConfirmingId),
+    revoking: mcpRevokingId == null ? null : String(mcpRevokingId),
+    grants: mcpGrants.map(grant => [
+      grant.id ?? null, grant.clientId ?? null, grant.clientName ?? null, mcpApprover(grant),
+      grant.createdAt ?? null, grant.lastUsedAt ?? null, grant.expiresAt ?? null,
+      Array.isArray(grant.scopes) ? grant.scopes : []
+    ])
+  });
+}
+function renderMcpGrants({ preserveFocus = true } = {}) {
+  const container = $('mcp-grants');
+  const key = mcpGrantsKey();
+  if (key === mcpRenderedKey) return;
+  const active = document.activeElement;
+  const focused = preserveFocus && active && container.contains(active) && active.dataset.action && active.dataset.grantId
+    ? { action: active.dataset.action, grantId: active.dataset.grantId }
+    : null;
+  mcpRenderedKey = key;
+  if (!mcpGrants.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted mcp-empty';
+    empty.textContent = mcpLoaded ? 'No active MCP access grants. Approve an MCP client through your admin sign-in to create one.' : 'Loading…';
+    container.replaceChildren(empty);
+    if (focused) focusMcpFallback();
+    return;
+  }
+  container.replaceChildren(...mcpGrants.map(grant => {
+    const row = document.createElement('div'); row.className = 'share-row mcp-grant-row';
+    const detail = document.createElement('div');
+    const name = grant.clientName || grant.clientId || 'MCP client';
+    const title = document.createElement('strong'); title.className = 'share-title'; title.textContent = name;
+    detail.append(title);
+    if (grant.clientId) {
+      const clientId = document.createElement('p'); clientId.className = 'mcp-client-id'; clientId.textContent = `Client ID: ${grant.clientId}`;
+      detail.append(clientId);
+    }
+    const approval = document.createElement('p'); approval.className = 'muted'; approval.textContent = `Approved by ${mcpApprover(grant)}`;
+    const scopeText = (Array.isArray(grant.scopes) ? grant.scopes : []).map(scope => mcpScopeLabels.get(scope) || scope).join(', ');
+    const scopes = document.createElement('p'); scopes.className = 'muted'; scopes.textContent = `Scopes: ${scopeText || 'None'}`;
+    const dates = document.createElement('p'); dates.className = 'muted'; dates.textContent = `Created ${formatMcpDate(grant.createdAt)} · Expires ${formatMcpDate(grant.expiresAt)}`;
+    const lastUsed = document.createElement('p'); lastUsed.className = 'muted';
+    lastUsed.textContent = `Last used: ${grant.lastUsedAt == null ? 'Never' : formatMcpDate(grant.lastUsedAt)}`;
+    detail.append(approval, scopes, dates, lastUsed);
+    const confirming = sameGrantId(mcpConfirmingId, grant.id);
+    const revoking = sameGrantId(mcpRevokingId, grant.id);
+    if (confirming) {
+      const warning = document.createElement('p'); warning.id = 'mcp-revoke-warning'; warning.className = 'mcp-warning';
+      warning.textContent = 'Revoke this grant? Its access and refresh tokens will stop working on the next MCP request.';
+      detail.append(warning);
+    }
+    const actions = document.createElement('div'); actions.className = 'share-actions mcp-grant-actions';
+    if (confirming) {
+      actions.setAttribute('role', 'group'); actions.setAttribute('aria-label', `Confirm revoking access for ${name}`);
+      const confirm = document.createElement('button'); confirm.type = 'button'; confirm.className = 'secondary';
+      confirm.dataset.action = 'confirm-revoke'; confirm.dataset.grantId = String(grant.id);
+      confirm.textContent = revoking ? 'Revoking…' : 'Revoke access';
+      confirm.disabled = !!mcpRevokingId;
+      confirm.setAttribute('aria-label', `Confirm revoke access for ${name}`);
+      confirm.setAttribute('aria-describedby', 'mcp-revoke-warning');
+      confirm.onclick = () => revokeMcpGrant(grant.id);
+      const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'secondary';
+      cancel.dataset.action = 'cancel-revoke'; cancel.dataset.grantId = String(grant.id);
+      cancel.textContent = 'Cancel'; cancel.disabled = !!mcpRevokingId;
+      cancel.setAttribute('aria-describedby', 'mcp-revoke-warning');
+      cancel.onclick = () => {
+        mcpConfirmingId = null;
+        if (mcpMessageIsError) setMcpMessage('');
+        renderMcpGrants({ preserveFocus: false });
+        mcpButton(grant.id, 'revoke')?.focus();
+      };
+      actions.append(confirm, cancel);
+    } else {
+      const revoke = document.createElement('button'); revoke.type = 'button'; revoke.className = 'secondary';
+      revoke.dataset.action = 'revoke'; revoke.dataset.grantId = String(grant.id);
+      revoke.textContent = 'Revoke'; revoke.disabled = !!mcpRevokingId;
+      revoke.setAttribute('aria-label', `Revoke access for ${name}`);
+      revoke.onclick = () => {
+        if (mcpRevokingId != null) return;
+        mcpSeq++;
+        mcpLoading = false;
+        mcpConfirmingId = grant.id;
+        if (mcpMessageIsError) setMcpMessage('');
+        renderMcpGrants({ preserveFocus: false });
+        mcpButton(grant.id, 'cancel-revoke')?.focus();
+      };
+      actions.append(revoke);
+    }
+    row.append(detail, actions);
+    return row;
+  }));
+  if (focused) {
+    const target = mcpButton(focused.grantId, focused.action);
+    if (target && !target.disabled) target.focus();
+    else focusMcpFallback(focused.grantId);
+  }
+}
+async function loadMcp(force = false) {
+  if ($('settings-panel').hidden) return;
+  if (!force && (mcpLoading || mcpRevokingId != null)) return;
+  const seq = ++mcpSeq;
+  mcpLoading = true;
+  try {
+    const config = await api('mcp/config');
+    if (seq !== mcpSeq || $('settings-panel').hidden) return;
+    const enabled = config?.enabled === true && typeof config?.url === 'string' && !!config.url;
+    if (!enabled) {
+      mcpEnabled = false;
+      mcpConfigUrl = '';
+      mcpGrants = [];
+      mcpLoaded = true;
+      mcpConfirmingId = null;
+      mcpRenderedKey = null;
+      renderMcpConfig(false, '');
+      if (mcpMessageIsError) setMcpMessage('');
+      return;
+    }
+    mcpEnabled = true;
+    mcpConfigUrl = config.url;
+    renderMcpConfig(true, mcpConfigUrl);
+    const grants = await api('mcp/grants');
+    if (seq !== mcpSeq || $('settings-panel').hidden) return;
+    mcpGrants = Array.isArray(grants) ? grants : [];
+    mcpLoaded = true;
+    if (mcpConfirmingId != null && !mcpGrants.some(grant => sameGrantId(grant.id, mcpConfirmingId))) mcpConfirmingId = null;
+    renderMcpConfig(true, mcpConfigUrl);
+    renderMcpGrants();
+    if (mcpMessageIsError) setMcpMessage('');
+  } catch (error) {
+    if (seq !== mcpSeq || $('settings-panel').hidden) return;
+    setMcpMessage(error.message, true);
+    if (!mcpLoaded) {
+      const message = document.createElement('p'); message.className = 'muted mcp-empty'; message.textContent = 'Unable to load MCP access grants.';
+      $('mcp-grants').replaceChildren(message);
+      $('mcp-url').placeholder = 'Unavailable';
+      mcpRenderedKey = null;
+    }
+  } finally {
+    if (seq === mcpSeq) mcpLoading = false;
+  }
+}
+async function revokeMcpGrant(id) {
+  if (mcpRevokingId != null) return;
+  const grant = mcpGrants.find(item => sameGrantId(item.id, id));
+  const name = grant?.clientName || grant?.clientId || 'MCP client';
+  mcpRevokingId = id;
+  mcpSeq++;
+  mcpLoading = false;
+  setMcpMessage(`Revoking access for ${name}…`);
+  renderMcpGrants({ preserveFocus: false });
+  $('mcp-grants-heading').focus();
+  const controller = new AbortController();
+  let timedOut = false, settled = false, timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      controller.abort();
+      reject(new Error('Revocation timed out.'));
+    }, MCP_REVOKE_TIMEOUT_MS);
+  });
+  try {
+    const request = api(`mcp/grants/${encodeURIComponent(String(id))}`, { method: 'DELETE', signal: controller.signal });
+    await Promise.race([request, timeout]);
+    mcpGrants = mcpGrants.filter(item => !sameGrantId(item.id, id));
+    mcpConfirmingId = null;
+    mcpRevokingId = null;
+    setMcpMessage('Access revoked.');
+    renderMcpGrants({ preserveFocus: false });
+    if (!$('settings-panel').hidden) {
+      focusMcpFallback();
+      loadMcp(true);
+    }
+  } catch (error) {
+    mcpConfirmingId = null;
+    mcpRevokingId = null;
+    const message = timedOut
+      ? 'Revoking access timed out. Try again.'
+      : error?.name === 'AbortError'
+        ? 'Revoking access was interrupted. Try again.'
+        : error instanceof TypeError
+          ? 'Unable to reach the server. Check your connection and try again.'
+          : error?.message || 'Unable to revoke access.';
+    setMcpMessage(message, true);
+    renderMcpGrants({ preserveFocus: false });
+    if (!$('settings-panel').hidden) focusMcpFallback(id);
+  } finally {
+    settled = true;
+    clearTimeout(timer);
+  }
+}
+async function copyMcpUrl() {
+  const input = $('mcp-url'), button = $('mcp-copy-url');
+  if (!mcpEnabled || !input.value) return;
+  button.disabled = true;
+  try {
+    await navigator.clipboard.writeText(input.value);
+    setMcpMessage('MCP server URL copied.');
+  } catch {
+    input.focus(); input.select();
+    setMcpMessage('Select and copy the MCP server URL above.');
+  } finally { button.disabled = !mcpEnabled || !input.value; }
+}
+$('mcp-copy-url').onclick = copyMcpUrl;
 async function selectPanel(active, updateUrl = true) {
   if (!['sharing', 'map', 'settings'].includes(active)) active = 'sharing';
   if (updateUrl && location.hash !== `#${active}`) history.pushState(null, '', `#${active}`);
@@ -400,9 +651,18 @@ async function selectPanel(active, updateUrl = true) {
     $(name + '-panel').hidden = name !== active;
     $(name + '-tab').setAttribute('aria-pressed', String(name === active));
   }
+  if (active !== 'settings') {
+    mcpSeq++;
+    mcpLoading = false;
+    mcpConfirmingId = null;
+  }
   if (active === 'map') initFleetMap();
-  if (active === 'settings') { try { showConnection(await api('connection')); } catch (error) { $('connection-message').textContent = error.message; } }
-  if (active === 'settings') { try { const settings = await api('sharing-settings'); $('public-origin').value = settings.publicOrigin; } catch (error) { $('sharing-settings-message').textContent = error.message; } }
+  if (active === 'settings') {
+    setMcpMessage('');
+    loadMcp(true);
+    try { showConnection(await api('connection')); } catch (error) { $('connection-message').textContent = error.message; }
+    try { const settings = await api('sharing-settings'); $('public-origin').value = settings.publicOrigin; } catch (error) { $('sharing-settings-message').textContent = error.message; }
+  }
 }
 $('settings-tab').onclick = () => selectPanel('settings');
 $('sharing-settings-form').onsubmit = async event => {

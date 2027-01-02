@@ -29,3 +29,5 @@ services:
         sync: false
       - key: CF_ACCESS_ADMIN_AUD
         sync: false
+      - key: MCP_ENABLED
+        value: 'false'

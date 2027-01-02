@@ -464,6 +464,23 @@ function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 }
 
+function consentFormActionSource(redirectUri) {
+  let url;
+  try { url = new URL(redirectUri); } catch { return null; }
+  if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
+  if (url.protocol === 'cursor:') return 'cursor:';
+  return null;
+}
+
+function permitConsentRedirect(res, redirectUri) {
+  const source = consentFormActionSource(redirectUri);
+  if (!source) return;
+  const policy = res.getHeader('Content-Security-Policy');
+  if (typeof policy !== 'string') return res.setHeader('Content-Security-Policy', `form-action 'self' ${source}`);
+  if (!policy.includes("form-action 'self'")) return;
+  res.setHeader('Content-Security-Policy', policy.replace("form-action 'self'", `form-action 'self' ${source}`));
+}
+
 function loadOrCreateJwks(store) {
   const existing = store.loadOAuthJwks();
   if (existing?.keys?.length) return existing;
@@ -902,6 +919,7 @@ export function createOAuth({ store, config, verifyOAuthAccess, verifyCloudflare
     const action = `${origin}/oauth/interaction/${encodeURIComponent(interaction.uid)}`;
     const scopeItems = scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('');
     const resourceList = (resources.length ? resources : [resource]).map(item => `<code>${escapeHtml(item)}</code>`).join(', ');
+    permitConsentRedirect(res, redirectUri);
     res.type('html').send(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Authorize MCP access</title>
 <style>body{font-family:system-ui,-apple-system,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem;color:#1f2933;background:#fff}main{border:1px solid #d7dde5;border-radius:8px;padding:1.5rem}button{font:inherit;padding:.6rem 1.1rem;margin-right:.5rem;border-radius:6px;border:1px solid #9aa5b1;background:#fff;cursor:pointer}button[value=allow]{background:#1f6feb;border-color:#1f6feb;color:#fff}code{background:#f3f5f8;padding:.1rem .25rem;border-radius:4px;overflow-wrap:anywhere}</style></head>

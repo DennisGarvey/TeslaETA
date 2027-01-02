@@ -745,6 +745,10 @@ test('consent enforces origin, identity, form parsing, escaping, and denial with
       resource: `${secureOrigin}/mcp`, challenge: freshKeys.challenge, state: 'fresh-state'
     }), { origin: secureOrigin, decision: null });
     assert.equal(freshConsent.type, 'consent');
+    assert.match(
+      freshConsent.res.headers.get('content-security-policy'),
+      new RegExp(`form-action 'self' ${new URL(redirectUri).origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:;|$)`)
+    );
     const allowed = await env.agent.request(freshConsent.interaction.pathname, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded; charset=utf-8', origin: secureOrigin },

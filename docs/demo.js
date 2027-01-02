@@ -140,6 +140,30 @@
       let currentStyle = dark() ? 'dark' : 'light';
       const lngs = fitPoints.map(point => point[0]);
       const lats = fitPoints.map(point => point[1]);
+
+      // The bundled glyph ranges are gzipped files named .pbf, and GitHub Pages
+      // serves them without Content-Encoding. Decompress them ahead of time so
+      // MapLibre can parse them, and serve an empty range for missing codepoints.
+      const glyphBase = asset('map-fonts/');
+      const glyphUrls = new Map();
+      const emptyGlyph = URL.createObjectURL(new Blob([new Uint8Array(0)], { type: 'application/x-protobuf' }));
+      await Promise.all(['noto_sans_regular', 'noto_sans_bold'].flatMap(font => ['0-255', '256-511'].map(async range => {
+        try {
+          const response = await fetch(`${glyphBase}${font}/${range}.pbf`);
+          if (!response.ok) return;
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          const raw = bytes[0] === 0x1f && bytes[1] === 0x8b && 'DecompressionStream' in window
+            ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+            : bytes;
+          glyphUrls.set(`${font}/${range}`, URL.createObjectURL(new Blob([raw], { type: 'application/x-protobuf' })));
+        } catch { /* Fall back to an empty glyph range. */ }
+      })));
+      const transformRequest = (url, resourceType) => {
+        if (resourceType !== 'Glyphs' || !url.startsWith(glyphBase)) return { url };
+        const key = url.slice(glyphBase.length).replace(/\.pbf$/, '');
+        return { url: glyphUrls.get(key) || emptyGlyph };
+      };
+
       const map = new maplibregl.Map({
         container: 'map',
         style: structuredClone(styles[currentStyle]),
@@ -147,7 +171,8 @@
         zoom: 12.5,
         maxZoom: 19,
         attributionControl: false,
-        fadeDuration: 0
+        fadeDuration: 0,
+        transformRequest
       });
       enableTrackpadGestures(map);
       map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');

@@ -1,9 +1,15 @@
 const preview = document.querySelector('#product-preview');
+const tripData = window.teslaEtaDemo;
 const appearanceButtons = [...preview.querySelectorAll('[data-preview-theme]')];
 const unitSelector = preview.querySelector('#preview-units');
 const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
-const arrival = new Date(Date.now() + 18 * 60_000);
+const loadedAt = Date.now();
+const arrival = new Date(loadedAt + tripData.minutesRemaining * 60_000);
+const expiresAt = loadedAt + tripData.expiresInMinutes * 60_000;
 const arrivalFormatter = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+const clockFormatter = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+const expiryFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const field = id => preview.querySelector(`#${id}`);
 
 let appearance = 'light';
 let setMapAppearance = () => {};
@@ -24,28 +30,47 @@ for (const button of appearanceButtons) {
   });
 }
 
-systemDark.addEventListener('change', updateAppearance);
+systemDark.addEventListener('change', () => { if (appearance === 'auto') updateAppearance(); });
 updateAppearance();
 
-unitSelector.addEventListener('change', () => {
+field('preview-vehicle').textContent = tripData.vehicleName;
+field('preview-destination').textContent = tripData.destination;
+field('preview-battery').textContent = `${Math.round(tripData.batteryAtArrival)}%`;
+field('preview-traffic').textContent = `${Math.round(tripData.trafficDelayMinutes)} min`;
+field('preview-freshness').textContent = `Location received ${clockFormatter.format(loadedAt)}`;
+field('preview-expiry').textContent = `Sharing ends ${expiryFormatter.format(expiresAt)}`;
+
+function updateUnits() {
   const metric = unitSelector.value === 'metric';
-  preview.querySelector('#preview-speed').textContent = metric ? '68' : '42';
-  preview.querySelector('#preview-speed-unit').textContent = metric ? 'km/h' : 'mph';
-  preview.querySelector('#preview-distance').textContent = metric ? '15.4' : '9.6';
-  preview.querySelector('#preview-distance-unit').textContent = metric ? 'km remaining' : 'mi remaining';
-});
+  const factor = metric ? 1.609344 : 1;
+  field('preview-speed').textContent = String(Math.round(tripData.speedMph * factor));
+  field('preview-speed-unit').textContent = metric ? 'km/h' : 'mph';
+  field('preview-distance').textContent = (tripData.distanceMiles * factor).toFixed(1);
+  field('preview-distance-unit').textContent = metric ? 'km remaining' : 'mi remaining';
+}
+
+unitSelector.addEventListener('change', updateUnits);
+updateUnits();
 
 function updateArrival() {
-  preview.querySelector('#preview-arrival-time').textContent = arrivalFormatter.format(arrival);
-  preview.querySelector('#preview-minutes').textContent = String(Math.max(0, Math.ceil((arrival.getTime() - Date.now()) / 60_000)));
+  field('preview-arrival-time').textContent = arrivalFormatter.format(arrival);
+  field('preview-minutes').textContent = String(Math.max(0, Math.ceil((arrival.getTime() - Date.now()) / 60_000)));
 }
 
 updateArrival();
 window.setInterval(updateArrival, 15_000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) updateArrival(); });
 
-const sampleVehicle = [-73.8406, 40.7213];
-const sampleDestination = [-73.9743, 40.7681];
+const sampleVehicle = tripData.vehicle;
+const sampleDestination = tripData.destinationPoint;
+const sampleRoute = tripData.route;
+const heading = Number(tripData.heading) || 0;
+const routeWidth = (far, middle, close) => ['interpolate', ['linear'], ['zoom'], 10, far, 15, middle, 19, close];
+const routeLayers = [
+  { id: 'tesla-route-completed', filter: ['==', ['get', 'part'], 'completed'], paint: { 'line-color': '#87939d', 'line-width': routeWidth(3, 4.5, 6.5), 'line-opacity': 0.5 } },
+  { id: 'tesla-route-casing', filter: ['==', ['get', 'part'], 'remaining'], paint: { 'line-color': '#114b91', 'line-width': routeWidth(6, 8.5, 14), 'line-opacity': 0.85 } },
+  { id: 'tesla-route-remaining', filter: ['==', ['get', 'part'], 'remaining'], paint: { 'line-color': '#2685ef', 'line-width': routeWidth(4, 6, 11) } }
+];
 const mapBase = new URL('./', document.baseURI);
 const asset = path => new URL(path, mapBase).href;
 
@@ -58,12 +83,31 @@ function prepareStyle(style) {
   };
 }
 
-function addMarker(map, coordinate, svg, title, anchor) {
+function addMarker(map, coordinate, { svg, title, className, width, height, alignment = 'viewport', offset = [0, 0] }) {
   const element = document.createElement('div');
-  element.innerHTML = svg;
+  element.className = `maplibregl-marker ${className}`;
   element.title = title;
   element.setAttribute('aria-label', title);
-  new maplibregl.Marker({ element, anchor }).setLngLat(coordinate).addTo(map);
+  element.style.width = `${width}px`;
+  element.style.height = `${height}px`;
+  element.innerHTML = svg;
+  return new maplibregl.Marker({ element, anchor: 'center' })
+    .setLngLat(coordinate)
+    .setRotationAlignment(alignment)
+    .setPitchAlignment(alignment)
+    .setOffset(offset)
+    .addTo(map);
+}
+
+function safeFitPadding(map) {
+  const x = map.getContainer().clientWidth;
+  const y = map.getContainer().clientHeight;
+  return {
+    top: Math.min(84, Math.floor(y * 0.35)),
+    left: Math.min(72, Math.floor(x * 0.25)),
+    bottom: Math.min(56, Math.floor(y * 0.25)),
+    right: Math.min(88, Math.floor(x * 0.35))
+  };
 }
 
 async function initializeMap() {
@@ -78,14 +122,11 @@ async function initializeMap() {
     const map = new maplibregl.Map({
       container: 'preview-map',
       style: structuredClone(styles[currentStyle]),
-      center: [-73.91, 40.745],
-      zoom: 11,
+      center: [-73.9710, 40.7588],
+      zoom: 13,
       maxZoom: 19,
       maxBounds: [[-74.28, 40.48], [-73.68, 40.94]],
-      attributionControl: false,
-      pitchWithRotate: false,
-      dragRotate: false,
-      touchPitch: false
+      attributionControl: false
     });
     map.on('error', event => {
       preview.querySelector('#preview-map').dataset.error = event.error?.message || 'Map error';
@@ -106,20 +147,51 @@ async function initializeMap() {
       }
       currentStyle = name;
     };
-    const recenter = document.querySelector('#preview-recenter');
+    const recenter = preview.querySelector('#preview-recenter');
+    recenter.title = 'Fit both locations and resume automatic tracking';
     function fit() {
       recenter.hidden = true;
-      map.fitBounds([sampleVehicle, sampleDestination], { padding: { top: 55, right: 52, bottom: 48, left: 40 }, maxZoom: 14, duration: 350 });
+      if (map.getPitch() !== 0) map.setPitch(0);
+      map.fitBounds([sampleVehicle, sampleDestination], { padding: safeFitPadding(map), maxZoom: 19, duration: 350 });
     }
-    map.on('dragstart', () => { recenter.hidden = false; });
-    map.on('zoomstart', event => { if (event.originalEvent) recenter.hidden = false; });
-    for (const button of document.querySelectorAll('#preview-map .maplibregl-ctrl-zoom-in, #preview-map .maplibregl-ctrl-zoom-out')) {
-      button.addEventListener('click', () => { recenter.hidden = false; });
+    for (const name of ['dragstart', 'movestart', 'zoomstart', 'pitchstart']) {
+      map.on(name, event => { if (event.originalEvent) recenter.hidden = false; });
     }
+    map.on('resize', () => { if (recenter.hidden) fit(); });
     recenter.addEventListener('click', fit);
     map.on('load', () => {
-      addMarker(map, sampleVehicle, '<svg width="46" height="46" viewBox="0 0 46 46" style="transform:rotate(292deg)"><path d="M23 3L40 41L23 32L6 41Z" fill="#e82127" stroke="white" stroke-width="3" stroke-linejoin="round"/></svg>', 'Sample vehicle', 'center');
-      addMarker(map, sampleDestination, '<svg width="34" height="44" viewBox="0 0 34 44"><path d="M17 42C14 36 3 26 3 17a14 14 0 1 1 28 0c0 9-11 19-14 25Z" fill="#22262b" stroke="white" stroke-width="2"/><circle cx="17" cy="17" r="5" fill="white"/></svg>', 'Central Park', 'bottom');
+      map.addSource('tesla-route-line', {
+        type: 'geojson',
+        data: {
+          type: 'FeatureCollection',
+          features: [{
+            type: 'Feature',
+            properties: { part: 'remaining' },
+            geometry: { type: 'LineString', coordinates: sampleRoute }
+          }]
+        }
+      });
+      const before = map.getStyle().layers.find(layer => layer.type === 'symbol')?.id;
+      for (const layer of routeLayers) {
+        map.addLayer({ ...layer, type: 'line', source: 'tesla-route-line', layout: { 'line-cap': 'round', 'line-join': 'round' } }, before);
+      }
+      addMarker(map, sampleVehicle, {
+        className: 'vehicle-marker',
+        width: 46,
+        height: 46,
+        alignment: 'map',
+        title: tripData.vehicleName,
+        svg: `<svg width="46" height="46" viewBox="0 0 46 46" style="transform:rotate(${heading}deg)"><path d="M23 3L40 41L23 32L6 41Z" fill="#e82127" stroke="white" stroke-width="3" stroke-linejoin="round"/></svg>`
+      });
+      addMarker(map, sampleDestination, {
+        className: 'destination-marker',
+        width: 34,
+        height: 44,
+        alignment: 'viewport',
+        offset: [0, -20],
+        title: 'Navigation destination',
+        svg: '<svg width="34" height="44" viewBox="0 0 34 44" aria-hidden="true"><path d="M17 42C14 36 3 26 3 17a14 14 0 1 1 28 0c0 9-11 19-14 25Z" fill="#22262b" stroke="white" stroke-width="2"/><circle cx="17" cy="17" r="5" fill="white"/></svg>'
+      });
       fit();
       map.once('idle', () => preview.querySelector('.map-preview').classList.add('map-ready'));
       setMapAppearance(preview.dataset.previewDark === 'true' ? 'dark' : 'light');

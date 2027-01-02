@@ -1,6 +1,6 @@
 // Shared sample trip for the Pages preview and the fullscreen demo viewer.
 window.teslaEtaDemo = {
-  vehicleName: 'Vehicle',
+  vehicleName: 'Model 3',
   destination: 'Central Park',
   vehicle: [-73.972195, 40.742741],
   heading: 15,
